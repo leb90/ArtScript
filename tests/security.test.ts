@@ -1,18 +1,22 @@
 // Security defaults: CSRF, body limits, login rate limit, safe URLs, headers, health check.
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, test } from "node:test";
+import { htmlShell } from "../src/codegen.ts";
 import { compile } from "../src/compile.ts";
 // @ts-ignore: runtime is plain JS
 import { serve } from "../runtime/server.js";
 // @ts-ignore: runtime is plain JS
 import { $attr, root } from "../runtime/runtime.js";
+// @ts-ignore: runtime is plain JS
+import { THEME_JS } from "../runtime/theme.js";
 
 const SRC = "model User {\n  id: ID\n  email: Email\n  password: String\n}\n\napi users: User\n\nauth users\n";
 const servers: Server[] = [];
@@ -20,7 +24,7 @@ after(() => servers.forEach((s) => s.close()));
 
 async function start() {
   const dir = mkdtempSync(join(tmpdir(), "art-sec-"));
-  writeFileSync(join(dir, "index.html"), "<!doctype html><div id=app></div>");
+  writeFileSync(join(dir, "index.html"), htmlShell());
   const server: Server = serve(compile([{ file: "a.art", src: SRC }]).server!, {}, pathToFileURL(dir + "/"), 0);
   servers.push(server);
   await new Promise((ok) => server.once("listening", ok));
@@ -50,7 +54,10 @@ test("server: CSRF, body size, login rate limit, health, headers", async () => {
   const page = await fetch(`${base}/`);
   assert.equal(page.headers.get("x-content-type-options"), "nosniff");
   assert.equal(page.headers.get("x-frame-options"), "DENY");
-  assert.match(page.headers.get("content-security-policy")!, /script-src 'self';/);
+  // The page's one inline script (the saved theme, applied before the first paint) is allowed by its hash.
+  const inline = /<script>(.*?)<\/script>/.exec(await page.text())![1];
+  const hash = createHash("sha256").update(inline).digest("base64");
+  assert.ok(page.headers.get("content-security-policy")!.includes(`script-src 'self' 'sha256-${hash}';`), page.headers.get("content-security-policy")!);
   assert.equal(page.headers.get("strict-transport-security"), null);
   const behindHttps = await fetch(`${base}/`, { headers: { "x-forwarded-proto": "https" } });
   assert.match(behindHttps.headers.get("strict-transport-security")!, /max-age=/);
@@ -109,4 +116,9 @@ test("server: general rate limit per address, and Prometheus metrics", async () 
   } finally {
     delete process.env.ART_RATE_LIMIT;
   }
+});
+
+test("docs/DEPLOY.md gives the hash of the page's inline theme script, for a CSP of your own", () => {
+  const hash = createHash("sha256").update(THEME_JS).digest("base64");
+  assert.ok(readFileSync("docs/DEPLOY.md", "utf8").includes(`'sha256-${hash}'`), `docs/DEPLOY.md: 'sha256-${hash}'`);
 });

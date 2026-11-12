@@ -199,3 +199,25 @@ page About "/about" {
   assert.match(home, /<img alt="Chipas" loading="lazy" decoding="async" fetchpriority="low"/);
   assert.match(home, /<input [^>]*autocomplete="tel" inputmode="tel" name="phone"/);
 });
+
+test("the built page applies a theme saved with setTheme before the first paint, but not over a page's own", async () => {
+  const { htmlShell } = await import("../src/codegen.ts");
+  const html = htmlShell("ArtScript", "", "", true);
+  assert.match(html, /<meta name="color-scheme" content="light dark">/);
+  const inline = /<script>(.*?)<\/script>/.exec(html)![1];
+  assert.ok(html.indexOf("<script>") < html.indexOf("app.css"), "before the stylesheet, so it doesn't wait for it");
+  GlobalRegistrator.register({ url: "http://localhost/" });
+  try {
+    const html = document.documentElement;
+    new Function(inline)();
+    assert.equal(html.dataset.theme, undefined, "nothing saved: the system's theme");
+    localStorage.setItem("art-theme", "dark");
+    new Function(inline)();
+    assert.equal(html.dataset.theme, "dark");
+    html.dataset.theme = "light"; // a page with meta theme="light"
+    new Function(inline)();
+    assert.equal(html.dataset.theme, "light");
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});

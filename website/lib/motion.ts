@@ -9,20 +9,30 @@ export function setupMotion() {
   root.style.setProperty("--t0", `${-performance.now()}ms`);
   root.classList.add("motion");
   const seen = new WeakSet<Element>();
+  const show = (el: Element) => {
+    el.classList.replace("wait", "in");
+    // Once in, the element's own transitions (a hover) answer without the entrance's delay.
+    setTimeout(() => el.classList.remove("in"), 1400);
+  };
   const io = new IntersectionObserver((entries) => {
     for (const e of entries) {
       if (!e.isIntersecting) continue;
-      e.target.classList.add("in");
+      show(e.target);
       io.unobserve(e.target);
     }
   }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
   const scan = () => {
+    // While the live app takes over the prerendered page (the runtime's `a-start`), what is already
+    // on screen was visible before the script ran: hiding it to fade it back in would blink.
+    const takingOver = root.classList.contains("a-start");
     for (const el of document.querySelectorAll<HTMLElement>(".reveal")) {
       if (seen.has(el)) continue;
       seen.add(el);
+      if (takingOver && el.getBoundingClientRect().top < innerHeight) continue;
       // Siblings that reveal together come in one after another.
       const i = [...(el.parentElement?.children ?? [])].filter((c) => c.classList.contains("reveal")).indexOf(el);
       el.style.setProperty("--i", String(Math.min(i, 7)));
+      el.classList.add("wait");
       io.observe(el);
     }
   };

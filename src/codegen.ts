@@ -7,6 +7,8 @@ import { ATTRIBUTES, BREAKPOINTS, ELEMENTS, ENUM_PROPS, SPACING_PROPS } from "./
 import { serverShared, slotNames, twoWayProps } from "./checker.ts";
 import { ICONS, iconName } from "./icons.ts";
 import { scopeCss } from "./css.ts";
+// @ts-ignore: runtime is plain JS
+import { THEME_JS } from "../runtime/theme.js";
 
 // Props each component assigns (bound two-way), for the program being generated.
 let twoWay = new Map<string, Set<string>>();
@@ -300,9 +302,11 @@ export function serverEntry(schema: ServerSchema): string {
 
 // `head`/`body`: a prerendered page's extra <head> tags and the HTML inside #app.
 // `css`: link app.css (the runtime's styles and the project's; its id tells the runtime not to add them again).
+// `color-scheme` lets the browser paint its blank page dark on a dark system before any CSS; the
+// inline script applies a theme saved with setTheme before the first paint (runtime/theme.js).
 export function htmlShell(title = "ArtScript", head = "", body = "", css = false, base = "/", lang = "en", theme: string | null = null): string {
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  return `<!doctype html><html lang="${esc(lang).replace(/"/g, "")}"${theme ? ` data-theme="${esc(theme).replace(/"/g, "")}"` : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${head}${css ? `<link rel="stylesheet" id="art-css" href="${base}app.css">` : ""}</head><body><div id="app">${body}</div><script type="module" src="${base}app.js"></script></body></html>\n`;
+  return `<!doctype html><html lang="${esc(lang).replace(/"/g, "")}"${theme ? ` data-theme="${esc(theme).replace(/"/g, "")}"` : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><script>${THEME_JS}</script><title>${esc(title)}</title>${head}${css ? `<link rel="stylesheet" id="art-css" href="${base}app.css">` : ""}</head><body><div id="app">${body}</div><script type="module" src="${base}app.js"></script></body></html>\n`;
 }
 
 // Top-level `state`, `computed` and `fn`: module-level, visible in every component.

@@ -89,7 +89,7 @@ page Benchmarks "/benchmarks" {
     }
     grid cols=1 lg:cols=3 gap=5 {
       for m in RESULTS {
-        card class="model" gap=4 {
+        card class="model reveal" gap=4 {
           column gap=1 {
             text m.name bold
             text `−${m.headline}%` class="big-pct grad"

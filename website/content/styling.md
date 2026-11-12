@@ -86,7 +86,7 @@ button (theme() == "dark" ? "Light mode" : "Dark mode") -> setTheme(theme() == "
 
 A site designed only in light colors says so once in its layout, and the system setting no longer applies: `meta theme="light"` (or `"dark"`).
 
-`setTheme("dark" | "light" | "auto")` changes it and remembers it; `theme()` reads it and updates the view when it changes. For your own CSS, match both cases the same way the defaults do:
+`setTheme("dark" | "light" | "auto")` changes it and remembers it; `theme()` reads it and updates the view when it changes. The remembered choice is applied before the page is first painted (a one-line script in the built page's `<head>`), so a visitor who picked dark never sees the page flash light. For your own CSS, match both cases the same way the defaults do:
 
 ```css
 @media (prefers-color-scheme: dark) {

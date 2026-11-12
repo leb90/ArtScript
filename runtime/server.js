@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { renderRequest } from "./ssr.js";
 import { TYPES } from "./mime.js";
+import { THEME_JS } from "./theme.js";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const COOKIE = "art_session";
@@ -853,7 +854,9 @@ const PRIVATE = new Set(["server.js", "server-runtime.js"]);
 
 // Production server: the apis plus the built static files. Data lives in ART_DATA_DIR (default ./data).
 // Headers for pages and assets. ART_CSP=off disables the CSP, or replaces it with its value.
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+// The page's one inline script (the saved theme, before the first paint) is allowed by its hash.
+const THEME_HASH = `'sha256-${createHash("sha256").update(THEME_JS).digest("base64")}'`;
+const CSP = `default-src 'self'; script-src 'self' ${THEME_HASH}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`;
 function securityHeaders(req) {
   const csp = process.env.ART_CSP === "off" ? null : process.env.ART_CSP ?? CSP;
   return {

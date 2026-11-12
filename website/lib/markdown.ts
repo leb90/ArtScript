@@ -192,6 +192,7 @@ export function copyText(text: string, btn?: HTMLElement | null) {
     if (!btn) return;
     const was = btn.textContent;
     btn.textContent = "Copied";
-    setTimeout(() => { btn.textContent = was; }, 1200);
+    btn.dataset.copied = ""; // an icon button shows a check
+    setTimeout(() => { btn.textContent = was; delete btn.dataset.copied; }, 1200);
   });
 }

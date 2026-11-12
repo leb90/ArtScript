@@ -2,6 +2,10 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## Unreleased
+
+- A theme saved with `setTheme` is applied before the page is first painted. It was applied when `app.js` ran, so a visitor who picked dark on a light system saw every page load light and then switch (on artscript.dev too). The built page carries a one-line script in its `<head>` for it, and the server's Content-Security-Policy allows that script by its hash, so the CSP stays strict (`docs/DEPLOY.md` gives the hash for a CSP of your own). The page also declares `<meta name="color-scheme" content="light dark">`: on a dark system the browser's blank page before the first paint is dark, not white.
+
 ## 0.2.19 (2026-11-04)
 
 From the retries in a measurement of the 50 tasks (replayed on the stored answers: 4 of its 5 retries are gone, nothing else changed):

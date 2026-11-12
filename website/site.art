@@ -29,9 +29,9 @@ layout Site {
         }
         row gap=2 {
           link "Built with ArtScript" to="/source" class="badge-built"
-          button (dark ? "Light" : "Dark") small class="ghost" -> setTheme(dark ? "light" : "dark")
-          link "GitHub" href=REPO class="pill"
-          button (menu ? "Close" : "Menu") small class="ghost menu-btn" -> menu = !menu
+          link "GitHub" href=REPO class="pill gh"
+          button (dark ? "Switch to light theme" : "Switch to dark theme") class="ghost icon-btn theme-btn" -> setTheme(dark ? "light" : "dark")
+          button (menu ? "Close menu" : "Open menu") class="ghost icon-btn menu-btn" aria-expanded=menu -> menu = !menu
         }
       }
     }
@@ -45,7 +45,11 @@ layout Site {
 component Footer {
   column class="footer" tag=footer {
     column class="container" gap=8 {
-      grid cols=2 md:cols=4 gap=6 {
+      grid cols=2 md:cols=4 lg:cols=5 gap=6 {
+        column gap=3 align=start class="foot-brand" {
+          link "ArtScript" to="/" class="logo"
+          text "The full-stack web framework built for AI agents." class="made"
+        }
         column gap=2 align=start {
           text "Learn" class="col-title"
           link "Introduction" to="/learn"

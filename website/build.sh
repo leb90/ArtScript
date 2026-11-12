@@ -14,10 +14,9 @@ node src/cli.ts build apps/backoffice --out site/demos/backoffice --base /demos/
 node src/cli.ts build apps/landing --out site/demos/brisa --base /demos/brisa --prerender --site $SITE
 # GitHub Pages serves one 404 page for every unknown path: it sends a demo's paths to that demo
 # (`?__art_path=`, which the runtime turns back into the path) and shows the site for the rest.
-{
-  echo '<script>const m=/^\/demos\/(shop|backoffice|brisa)(\/.*)?$/.exec(location.pathname);if(m)location.replace(`/demos/${m[1]}/?__art_path=${encodeURIComponent(location.pathname+location.search)}`)</script>'
-  cat site/_app.html
-} > site/404.html
+# The script goes inside <head>: before the doctype it would put the page in quirks mode.
+REDIRECT='<script>const m=/^\/demos\/(shop|backoffice|brisa)(\/.*)?$/.exec(location.pathname);if(m)location.replace(`/demos/${m[1]}/?__art_path=${encodeURIComponent(location.pathname+location.search)}`)</script>'
+node -e 'const fs = require("fs"); fs.writeFileSync("site/404.html", fs.readFileSync("site/_app.html", "utf8").replace("<head>", "<head>" + process.argv[1]))' "$REDIRECT"
 rm -f site/demos/*/404.html site/demos/*/_redirects
 # Every guide as Markdown, and all of them in one file, for AI agents.
 mkdir -p site/md
