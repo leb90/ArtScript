@@ -69,8 +69,11 @@ class Computed {
   }
 }
 
+// Effects are numbered as they're created. An effect inside a branch (an `if`, a `for` row) is
+// created while the effect that renders the branch runs, so it always has the higher number.
+let effects = 0;
 class Effect {
-  constructor(fn) { this.fn = fn; this.deps = null; this.alive = true; }
+  constructor(fn) { this.fn = fn; this.deps = null; this.alive = true; this.id = ++effects; }
   mark() { queue.add(this); }
   run() { if (this.alive) run(this, this.fn); }
   dispose() { this.alive = false; unsub(this); }
@@ -85,6 +88,8 @@ class TextEffect extends Effect {
   }
 }
 
+const byCreation = (a, b) => a.id - b.id;
+
 export function batch(fn) {
   depth++;
   try { return fn(); } finally { if (--depth === 0) { if (touchPending) flushTouched(); flush(); } }
@@ -98,6 +103,12 @@ function flush() {
       const list = [...queue];
       queue.clear();
       epoch++;
+      // Outer effects first. The queue is in the order the effects were notified, which follows
+      // when each last subscribed (and a computed between them, its subscribers first): an `if`
+      // turning false could come after the bindings in its branch, and they would run again with
+      // the value the `if` kept from them (`if p { text p.name }` with p now null). In creation
+      // order, the `if` removes its branch first, and what was inside it doesn't run.
+      if (list.length > 1) list.sort(byCreation);
       for (const e of list) e.run();
     }
   } finally { flushing = false; }
@@ -266,6 +277,29 @@ export function $attr(n, name, fn) {
     else if (name in n && name !== "role") n[name] = v ?? "";
     else if (v == null || v === false) n.removeAttribute(name);
     else n.setAttribute(name, v === true ? "" : v);
+  });
+}
+// The path of the page shown, set by the router as it shows one.
+const here = new Signal("");
+const bare = (p) => p.replace(/(.)\/+$/, "$1"); // static hosts add a trailing slash
+function isHere(href) {
+  const at = here.v || globalThis.location?.pathname;
+  if (!at || href == null || href === "") return false;
+  let to;
+  try { to = new URL(href, location.href); } catch { return false; }
+  // (a link to a section, `/#plans`, isn't the page; another site's page isn't either)
+  return !to.hash && to.origin === location.origin && bare(to.pathname) === bare(at);
+}
+// `link to=`: the href, and `aria-current="page"` while the page it goes to is the one shown: from
+// when it's created (a sub-menu that appears with its section), and as the page or `to` changes.
+export function $link(n, to) {
+  let href = {}, cur = false;
+  effect(() => {
+    let v = typeof to === "function" ? to() : to;
+    v = unsafeUrl(v) ? "#" : withBase(v);
+    if (v !== href) n.href = (href = v) ?? "";
+    const c = isHere(v);
+    if (c !== cur) (cur = c) ? n.setAttribute("aria-current", "page") : n.removeAttribute("aria-current");
   });
 }
 // A component's `style { }` (already scoped by the compiler), added once per page.
@@ -1009,6 +1043,9 @@ export function start(routes, mount = document.getElementById("app"), prefix = "
       stack.length = keep;
       stack[keep - 1].slot?.clear(); // the inner layouts and the page
     }
+    // Links to the current page get aria-current="page" (style them with `[aria-current=page]`):
+    // the kept layouts' links follow this, and the ones created from here on start with it.
+    here.v = location.pathname;
     // Renders into the innermost layout's slot (or the app's root). A slot inside an `if` may
     // appear later, or again: it renders what it holds whenever it's created.
     const fillSlot = (e) => e.slot?.mount((frag) => link(e.slot.disposers, root(() => e.fill(frag))));
@@ -1024,14 +1061,6 @@ export function start(routes, mount = document.getElementById("app"), prefix = "
       stack.push(e);
     }
     pageDispose = into((parent) => route.comp(props, parent)) ?? null;
-    // Links to the current page get aria-current="page" (style them with `[aria-current=page]`).
-    const bare = (p) => p.replace(/(.)\/+$/, "$1"); // static hosts add a trailing slash
-    for (const a of mount.querySelectorAll?.("a[href]") ?? []) {
-      const to = new URL(a.href, location.href);
-      // (a link to a section, `/#plans`, isn't the page)
-      if (!to.hash && bare(to.pathname) === bare(location.pathname)) a.setAttribute("aria-current", "page");
-      else a.removeAttribute("aria-current");
-    }
     if (!toSection(location.hash)) window.scrollTo?.(0, 0);
     // Over a prerendered page, the first screen was already painted: its entrance animations don't
     // play again (they'd hide what's shown and delay the largest paint), and what `reveal` shows in
