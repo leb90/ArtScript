@@ -2,6 +2,34 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.2 (2026-12-16)
+
+Bugs found by two apps built on 0.3 (a game and a shop app on Vercel and Postgres).
+
+**Runtime**
+- An inner `if`, `for` or binding no longer runs again after the `if` around it has turned false: `if p { if !p.free { ... } }` threw "Cannot read properties of null (reading 'free')" when `p` became null, if the inner condition had subscribed again after the outer one, or read a computed of `p` used above the `if` (apps worked around it with `for y in (x ? [x] : []) key ...`). Effects now run in the order they were created, so an `if`, `else if` or `for` removes what it no longer shows before any of it (text, attributes, conditions, a child's computeds) reads the new value.
+- Links that appear after a navigation get `aria-current="page"`: the router marked the links once, when a page was shown, so a section's sub-menu shown by the page's `mount` stayed unmarked, and a link whose `to` changed kept its old mark until the next navigation. Each `link to=` now keeps its own mark against the page shown. A link to another site's home is no longer marked on `/`.
+
+**Accounts and server**
+- Accounts: the rules of `password` (`password: String min=8 max=100`) apply to the password a person types (sign-up, reset, a change), never to its stored hash. The hash is 104 characters, so with `max=100`, changing any other field of an account (`api.users.update`, a server fn's `db.users.update`, confirming the email) failed with "invalid password: expected at most 100 characters". A `max` under 48 or a `match=` also made OAuth sign-ins fail on the password the server makes up. A typed password is always hashed, even one that looks like a hash.
+- `api users: User private`: a new account is its own owner (sign-up, OAuth, the first account), so the person reads and changes their own row through `api.users`. Sign-up with `owner: ID` failed ("invalid owner: expected ID, got null"), and with `owner: ID?` the row had no owner, so `api.users.get(me.id)` was a 404. Accounts created before keep working: their user sees them, and their next change gives them their owner. The client can't choose the owner at sign-up; a server fn can (`db.users.create({ ..., owner: me.id })`), and every user still sees their own account.
+- A server fn with a parameter named `email`, `me`, `db` or `fail` (`server fn invite(email)`) stopped the server with a SyntaxError (duplicate parameter). The parameter now hides the built-in, as in JavaScript.
+
+**Language and checker**
+- Escapes in strings and templates mean what they mean in JavaScript. `\u00a0`, `\x41` and `\u{1F600}` were read as the letters after the backslash: `button "＋\u00a0Producto"` showed "＋u00a0Producto" in the app, and `art fmt` wrote it that way into the file. `\b`, `\f` and `\v` work too, and a backslash at the end of a line continues it.
+- `art check` knew too few web globals: `fetch(url, { signal: AbortSignal.timeout(6000) })` in a server fn was `UNDEFINED_NAME` (E1001). It now knows `AbortSignal` and the other globals that browsers and Node 24 share (`Event`, `EventTarget`, `DOMException`, `encodeURI`, `TypeError`…, the streams, `BroadcastChannel`, `MessageChannel`).
+- `title=` (the tooltip) goes on any element, as `id` and `class` do: `button "+" title="Add one"` was `UNKNOWN_PROP` (E2002). `tag=` on a `td`, `th`, `button` or `link` is still an error (a cell is always a `<td>`), now with the fix: `td x bold`, or `td { text x tag=strong }`.
+- `input x type=range` binds a Number, as `type=number` does. It set the state to a string ("7"), so `x + 1` was "71".
+- `NOT_BINDABLE` (E2006) on a `computed` (`select total options=...`) says what to write: a `state` that starts from it (`state picked = total`, plus `effect { picked = total }` to follow it), bound, with the change handled in `->` or `on:change=`.
+
+**Tools**
+- `art fmt a.art b.art c.art` formats every file and folder given; it formatted only the first (`--write` said "formatted a.art" and left the others as they were). Without `--write`, several files print each under a `--- file` line.
+- `art fmt` keeps the text of strings and templates as written: no-break and other Unicode spaces, escapes, a literal tab (a single-quoted string still becomes double-quoted). It also keeps the parentheses after `if`, `while`, `for ... in` and around an element's content when what's inside starts with a regex: `if (/x/.test(s))` became `if /x/.test(s)`, which didn't parse. The others it drops there (`for x in (a ? [a] : [])`) mean the same without them.
+- `art <command> --help` (or `-h`) prints that command's usage and does nothing else, and so does `art help <command>`. `art test --help` ran the whole suite, `art fmt --help` printed the project formatted, `art dev --help` started the server and `art init -h` created a project named `-h`.
+- `art test --grep "torneos"` runs only the tests whose name has that text (in any case), and the summary says how many it skipped. A name written where the path goes (`art test torneos`) says to use `--grep`.
+- `art test`: `click "Label"` also finds an element the app made clickable that isn't a button, when no button has the label: `item "x" -> ...`, `tr ... on:click=...`. A table row with `on:click` and an aria-label but no `role="button"` couldn't be clicked. The error now lists those elements after the buttons, and an aria-label with a no-break space matches like the text does.
+- `art dev` rebuilds when a `.ts` or `.js` module the app or a server fn imports with `use` changes, or a file that module imports, also outside `src/`; a `.css` or `head.html` at the project root counts too. Server fns get the new code: their local modules are imported again, where Node kept the first copy until a restart. A module that fails to load is shown like a compile error instead of stopping the server, and a `.art` file with "dist" in its name is no longer ignored.
+
 ## 0.3.1 (2026-12-16)
 
 From the first deploy on Vercel itself (0.3.0 was tested against a local copy of Vercel's routing).
