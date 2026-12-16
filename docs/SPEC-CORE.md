@@ -112,7 +112,7 @@ To store the tasks on the server instead: `api tasks: Task` at the top, `data ta
 
 ## Tests
 
-`test "name" { ... }`, one step per line: `open "/path"`, `see "text"`, `notSee "text"`, `click "Label" [n]`, `link "Label"`, `fill "Placeholder" "value"`, `press "Placeholder" "Enter"`, `select 0 "Option"`, `check 0`. `art test` runs them in a simulated browser.
+`test "name" { ... }`, one step per line: `open "/path"`, `see "text"`, `notSee "text"`, `click "Label" [n]` (a button, `role="button"` or clickable element, by its text or aria-label), `link "Label"`, `fill "Placeholder" "value"`, `press "Placeholder" "Enter"`, `select 0 "Option"`, `check 0`. `art test` runs them in a simulated browser; `art test --grep "text"` only those whose name has the text.
 
 ## An animation on a canvas
 

@@ -1,5 +1,6 @@
 // Prints the AST as canonical ArtScript. Basis for `art fmt`, errors and `art context`.
 import type { Commented, Decl, Element, Expr, Field, Program, Stmt, TypeRef, ViewNode } from "./ast.ts";
+import { cook } from "./lexer.ts";
 
 const PREC: Record<string, number> = {
   "??": 1, "||": 2, "&&": 3, "|": 3.2, "^": 3.4, "&": 3.6, "==": 4, "!=": 4, "<": 5, ">": 5, "<=": 5, ">=": 5, "in": 5, "instanceof": 5, "<<": 5.5, ">>": 5.5, ">>>": 5.5, "+": 6, "-": 6, "*": 7, "/": 7, "%": 7, "**": 8,
@@ -25,12 +26,19 @@ export function printType(t: TypeRef): string {
   return t.name + (t.params ? `(${t.params.map(printType).join(", ")})` : "") + (t.list ? "[]" : "") + (t.optional ? "?" : "");
 }
 
+// A template's part with what would end it or start an expression escaped (fmt's plain form).
+export const templatePart = (q: string) => q.replace(/[`\\]|\$(?=\{)/g, "\\$&");
+
 export function printExpr(e: Expr): string {
   switch (e.kind) {
     case "Num": return e.raw ?? String(e.value);
-    case "Str": return JSON.stringify(e.value);
-    case "Template":
-      return "`" + e.quasis.map((q, i) => q.replace(/[`\\]|\$(?=\{)/g, "\\$&") + (i < e.exprs.length ? "${" + printExpr(e.exprs[i]) + "}" : "")).join("") + "`";
+    // Strings and templates keep their text as written (no-break spaces, `\u00a0`, `\n`), as long
+    // as it still says their value; otherwise (a node made or changed by a tool) the plain form.
+    case "Str": return e.raw !== undefined && cook(e.raw, '"') === e.value ? `"${e.raw}"` : JSON.stringify(e.value);
+    case "Template": {
+      const raws = e.raws?.length === e.quasis.length && e.raws.every((r, i) => cook(r, "`") === e.quasis[i]) ? e.raws : e.quasis.map(templatePart);
+      return "`" + raws.map((q, i) => q + (i < e.exprs.length ? "${" + printExpr(e.exprs[i]) + "}" : "")).join("") + "`";
+    }
     case "Bool": return String(e.value);
     case "Null": return "null";
     case "Ident": return e.name;
@@ -65,6 +73,10 @@ export function printExpr(e: Expr): string {
   }
 }
 
+// An expression right after a word (`if`, `while`, `in`, `key`, an element's name) keeps its
+// parentheses when it starts with a regex literal: there a `/` reads as a division.
+const afterWord = (e: Expr): string => { const s = printExpr(e); return s.startsWith("/") ? `(${s})` : s; };
+
 function wrapArrowBody(e: Expr): string {
   const s = printExpr(e);
   return e.kind === "Object" ? `(${s})` : s;
@@ -77,14 +89,14 @@ export function printStmt(s: Stmt): string {
     case "Return": return s.value ? `return ${printExpr(s.value)}` : "return";
     case "Throw": return `throw ${printExpr(s.value)}`;
     case "Try": return `try ${printBlockInline(s.body)}${s.rethrow ? "" : ` catch${s.param ? ` (${s.param})` : ""} ${printBlockInline(s.handler)}`}${s.finally ? ` finally ${printBlockInline(s.finally)}` : ""}`;
-    case "While": return `while ${printExpr(s.cond)} ${printBlockInline(s.body)}`;
+    case "While": return `while ${afterWord(s.cond)} ${printBlockInline(s.body)}`;
     case "Break": return "break";
     case "Continue": return "continue";
     case "Cleanup": return `cleanup ${printBlockInline(s.body)}`;
     case "Loop": return `for (let ${s.name} = ${printExpr(s.init)}; ${printExpr(s.cond)}; ${printExpr(s.update)}) ${printBlockInline(s.body)}`;
-    case "For": return `for ${s.item}${s.index ? `, ${s.index}` : ""} in ${printExpr(s.list)} ${printBlockInline(s.body)}`;
+    case "For": return `for ${s.item}${s.index ? `, ${s.index}` : ""} in ${afterWord(s.list)} ${printBlockInline(s.body)}`;
     case "If": {
-      let out = `if ${printExpr(s.cond)} ${printBlockInline(s.then)}`;
+      let out = `if ${afterWord(s.cond)} ${printBlockInline(s.then)}`;
       if (s.else) out += ` else ${s.else.length === 1 && s.else[0].kind === "If" ? printStmt(s.else[0]) : printBlockInline(s.else)}`;
       return out;
     }
@@ -302,12 +314,12 @@ export function printStmts(stmts: Stmt[], depth: number): string[] {
 function printStmt1(s: Stmt, depth: number, pad: string, out: string[]) {
   {
     if (s.kind === "If") {
-      out.push(`${pad}if ${printExpr(s.cond)} {`, ...printStmts(s.then, depth + 1));
+      out.push(`${pad}if ${afterWord(s.cond)} {`, ...printStmts(s.then, depth + 1));
       // `else if` chains stay flat instead of nesting one level per branch.
       let els = s.else;
       while (els && els.length === 1 && els[0].kind === "If") {
         const e: Stmt & { kind: "If" } = els[0];
-        out.push(`${pad}} else if ${printExpr(e.cond)} {`, ...printStmts(e.then, depth + 1));
+        out.push(`${pad}} else if ${afterWord(e.cond)} {`, ...printStmts(e.then, depth + 1));
         els = e.else;
       }
       if (els) out.push(`${pad}} else {`, ...printStmts(els, depth + 1));
@@ -317,9 +329,9 @@ function printStmt1(s: Stmt, depth: number, pad: string, out: string[]) {
     } else if (s.kind === "Loop") {
       out.push(`${pad}for (let ${s.name} = ${printExpr(s.init)}; ${printExpr(s.cond)}; ${printExpr(s.update)}) {`, ...printStmts(s.body, depth + 1), `${pad}}`);
     } else if (s.kind === "For") {
-      out.push(`${pad}for ${s.item}${s.index ? `, ${s.index}` : ""} in ${printExpr(s.list)} {`, ...printStmts(s.body, depth + 1), `${pad}}`);
+      out.push(`${pad}for ${s.item}${s.index ? `, ${s.index}` : ""} in ${afterWord(s.list)} {`, ...printStmts(s.body, depth + 1), `${pad}}`);
     } else if (s.kind === "While") {
-      out.push(`${pad}while ${printExpr(s.cond)} {`, ...printStmts(s.body, depth + 1), `${pad}}`);
+      out.push(`${pad}while ${afterWord(s.cond)} {`, ...printStmts(s.body, depth + 1), `${pad}}`);
     } else if (s.kind === "Try") {
       out.push(`${pad}try {`, ...printStmts(s.body, depth + 1));
       if (!s.rethrow) out.push(`${pad}} catch${s.param ? ` (${s.param})` : ""} {`, ...printStmts(s.handler, depth + 1));
@@ -340,7 +352,7 @@ function propValue(e: Expr): string {
 export function printElementHead(el: Element): string {
   let s = el.tag;
   // A ternary keeps its parentheses (`button (busy ? "Saving" : "Save") primary`): easier to read.
-  if (el.content) s += " " + (prec(el.content) >= 0.5 && el.content.kind !== "Cond" ? printExpr(el.content) : `(${printExpr(el.content)})`);
+  if (el.content) s += " " + (prec(el.content) >= 0.5 && el.content.kind !== "Cond" ? afterWord(el.content) : `(${printExpr(el.content)})`);
   for (const p of el.props) s += " " + (p.value ? `${p.name}=${propValue(p.value)}` : p.name);
   return s;
 }
@@ -361,17 +373,17 @@ export function printView(nodes: ViewNode[], depth: number): string[] {
 function printNode(n: ViewNode, depth: number, pad: string, out: string[]) {
   {
     if (n.kind === "IfView") {
-      out.push(`${pad}if ${printExpr(n.cond)} {`, ...printView(n.then, depth + 1));
+      out.push(`${pad}if ${afterWord(n.cond)} {`, ...printView(n.then, depth + 1));
       let els = n.else;
       while (els && els.length === 1 && els[0].kind === "IfView") {
         const e: ViewNode & { kind: "IfView" } = els[0];
-        out.push(`${pad}} else if ${printExpr(e.cond)} {`, ...printView(e.then, depth + 1));
+        out.push(`${pad}} else if ${afterWord(e.cond)} {`, ...printView(e.then, depth + 1));
         els = e.else;
       }
       if (els) out.push(`${pad}} else {`, ...printView(els, depth + 1));
       out.push(`${pad}}`);
     } else if (n.kind === "ForView") {
-      out.push(`${pad}for ${n.item}${n.index ? `, ${n.index}` : ""} in ${printExpr(n.list)}${n.key ? ` key ${printExpr(n.key)}` : ""} {`, ...printView(n.body, depth + 1), `${pad}}`);
+      out.push(`${pad}for ${n.item}${n.index ? `, ${n.index}` : ""} in ${afterWord(n.list)}${n.key ? ` key ${afterWord(n.key)}` : ""} {`, ...printView(n.body, depth + 1), `${pad}}`);
     } else {
       let line = pad + printElementHead(n);
       const lines: string[] = [];

@@ -51,6 +51,84 @@ test "by aria-label" {
   assert.match((bad as any[])[0].error, /no button "Dislike"; buttons: "Liked 0 times" \(aria-label "Like"\)/);
 });
 
+test("art test: click finds role=button elements and what the app made clickable (`->` on item and tr, on:click), by text or aria-label", async () => {
+  const src = `page P "/" {
+  state n = 0
+  state rows = [{ name: "Quántica Datos" }, { name: "Otra" }]
+
+  list {
+    item "Hola" -> n = n + 1
+  }
+  table {
+    for l in rows key l.name {
+      tr class="row" tabindex=0 aria-label=\`Ver \${l.name}\` on:click=(n = n + 10) {
+        td l.ticker
+        td {
+          text l.name tag=span role="button" tabindex=0 aria-label=\`Comprar \${l.name}\` on:click=(n = n + 100)
+        }
+      }
+    }
+  }
+  text \`n=\${n}\`
+}
+
+test "clickables" {
+  open "/"
+  click "Hola"
+  see "n=1"
+  click "Ver Quántica Datos"
+  see "n=11"
+  click "Otra"
+  see "n=121"
+  click "Comprar Quántica Datos"
+  see "n=231"
+}
+`;
+  assert.deepEqual(await runTests([{ file: "app.art", src }]), [{ name: 'test "clickables"', ok: true }]);
+  // A label nothing has: the error lists the buttons, then the other clickable elements.
+  const [bad] = (await runTests([{ file: "app.art", src: src.replace(/test "clickables"[\s\S]*$/, 'test "missing" {\n  open "/"\n  click "Vender"\n}\n') }])) as any[];
+  assert.match(bad.error, /no button "Vender"; buttons: "Quántica Datos" \(aria-label "Comprar Quántica Datos"\), "Otra" \(aria-label "Comprar Otra"\); other clickable elements: li "Hola", tr "Quántica Datos" \(aria-label "Ver Quántica Datos"\), tr "Otra" \(aria-label "Ver Otra"\)/);
+});
+
+test("art test --grep: runs only the tests whose name has the text, and says how many it skipped", async () => {
+  const src = `page P "/" {
+  text "hi"
+}
+
+test "torneos: anota" {
+  see "hi"
+}
+
+test "Torneos: paga" {
+  see "hi"
+}
+
+test "clientes" {
+  see "bye"
+}
+`;
+  const r = (await runTests([{ file: "app.art", src }], { grep: "torneos" })) as any[];
+  assert.deepEqual(r, [{ name: 'test "torneos: anota"', ok: true }, { name: 'test "Torneos: paga"', ok: true }, { name: 'test "clientes"', ok: true, skipped: true }]);
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "art-grep-"));
+  writeFileSync(join(dir, "app.art"), src);
+  const run = spawnSync(process.execPath, ["src/cli.ts", "test", dir, "--grep", "torneos"], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /✓ "torneos: anota"\n✓ "Torneos: paga"\n\n2 passed, 0 failed, 1 skipped/);
+  assert.doesNotMatch(run.stdout, /clientes/);
+  // A text no test has is a mistake, not a pass.
+  const none = spawnSync(process.execPath, ["src/cli.ts", "test", dir, "--grep", "ventas"], { encoding: "utf8" });
+  assert.equal(none.status, 1);
+  assert.match(none.stdout + none.stderr, /no test's name has "ventas" \(3 tests\)/);
+  // A name where the path goes says how to filter.
+  const typo = spawnSync(process.execPath, [join(process.cwd(), "src/cli.ts"), "test", "torneos"], { encoding: "utf8", cwd: dir });
+  assert.equal(typo.status, 1);
+  assert.match(typo.stderr, /not found: torneos\. To run the tests whose name has "torneos": art test --grep "torneos"/);
+});
+
 test("art test --api: the tests talk to the app's own server (its messages), resetting it before each one", async () => {
   const { createServer } = await import("node:http");
   let resets = 0;

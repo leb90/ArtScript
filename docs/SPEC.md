@@ -163,7 +163,7 @@ column gap=4 align=center {
 
 ## Tests
 
-`test "adds a task" {` then one step per line, `}`; `art test` runs them in a simulated browser. Steps: `open "/path"`, `see "x"`, `notSee "x"`, `click "Label" [n]`, `link "Label"`, `fill "Placeholder" "value"`, `press "Placeholder" "Enter"`, `select 0 "Option"`, `check 0`, `respond "https://api.example.com/*" [200] [{ "ok": true }]` (what a request to another site gets in this test: without it, such a request fails). Labels match with no-break spaces (`Intl` money) as spaces.
+`test "adds a task" {` then one step per line, `}`; `art test` runs them in a simulated browser (`art test --grep "tasks"`: only those whose name has the text). Steps: `open "/path"`, `see "x"`, `notSee "x"`, `click "Label" [n]` (a button or `role="button"`/`"tab"` element by its text or aria-label; else an element with a click action, `item "x" -> ...`, `tr on:click=...`), `link "Label"`, `fill "Placeholder" "value"`, `press "Placeholder" "Enter"`, `select 0 "Option"`, `check 0`, `respond "https://api.example.com/*" [200] [{ "ok": true }]` (what a request to another site gets in this test: without it, such a request fails). Labels match with no-break spaces (`Intl` money) as spaces.
 
 ## Expressions
 

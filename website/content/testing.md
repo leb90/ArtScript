@@ -33,6 +33,8 @@ npx art test
 1 passed, 0 failed
 ```
 
+`npx art test --grep "task"` runs only the tests whose name has that text, and says how many it skipped.
+
 ## Steps
 
 One step per line:
@@ -42,7 +44,7 @@ One step per line:
 | `open "/path"` | Loads the app at that path (the first step; `open` alone is `/`) |
 | `see "text"` | Fails unless the text is on screen |
 | `notSee "text"` | Fails if the text is on screen |
-| `click "Label"` | Clicks the button with that text; `click "Delete" 2` clicks the third one |
+| `click "Label"` | Clicks the button with that text or aria-label (also a `role="button"` or `role="tab"` element; with none, an element with a click action: `item "x" -> ...`, `tr on:click=...`); `click "Delete" 2` clicks the third one |
 | `link "Label"` | Follows the link with that text |
 | `fill "Field" "value"` | Types into the input whose placeholder or label is `Field` |
 | `press "Field" "Enter"` | Presses a key in that input |

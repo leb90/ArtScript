@@ -9,6 +9,10 @@ export type Token = {
   loc: Loc;
   quasis?: string[]; // only for `tpl`
   parts?: TplPart[]; // expressions inside ${ } (unparsed source)
+  // A string's text as written between its quotes (a '...' one as it reads between double quotes),
+  // or a template's parts as written: `art fmt` prints them as they are.
+  raw?: string;
+  raws?: string[];
 };
 
 // Sorted longest first so matching is greedy.
@@ -22,7 +26,44 @@ const OPS = [
 // method chains, long conditions), as LLMs often write it that way.
 const CONTINUATION = /^[ \t\r]*(\?(?!\?)|:|\.(?!\.\.)|&&|\|\||\?\?)/;
 
-const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"', "'": "'", "`": "`", $: "$", "0": "\0" };
+const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v", "0": "\0" };
+
+// What the escape after a backslash at src[i] stands for, as in JavaScript: `\n`, `\u00a0`,
+// `\u{1F600}`, `\x41`; a backslash before a line break continues the line (nothing); any other
+// character stands for itself (`\"`, `\$`, and, leniently, a malformed `\u`). `n`: its length.
+function escapeAt(src: string, i: number): { s: string; n: number } {
+  const c = src[i];
+  const u = c === "u" && /^u(?:([0-9a-fA-F]{4})|\{([0-9a-fA-F]+)\})/.exec(src.slice(i, i + 12));
+  if (u && parseInt(u[1] ?? u[2], 16) <= 0x10ffff) return { s: String.fromCodePoint(parseInt(u[1] ?? u[2], 16)), n: u[0].length };
+  const x = c === "x" && /^x[0-9a-fA-F]{2}/.exec(src.slice(i, i + 3));
+  if (x) return { s: String.fromCharCode(parseInt(x[0].slice(1), 16)), n: 3 };
+  if (c === "\r" && src[i + 1] === "\n") return { s: "", n: 2 };
+  if (c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029") return { s: "", n: 1 };
+  return { s: ESCAPES[c] ?? c, n: 1 };
+}
+
+// The text a string's body (between double quotes) or a template's part stands for, or null when
+// JavaScript wouldn't read it as written (a malformed or octal escape, an unescaped quote, `${`).
+// `art fmt` prints a literal as written only when it still says this.
+export function cook(raw: string, quote: '"' | "`"): string | null {
+  let s = "";
+  for (let i = 0; i < raw.length;) {
+    const c = raw[i];
+    if (c === quote || (quote === '"' && (c === "\n" || c === "\r")) || (quote === "`" && c === "$" && raw[i + 1] === "{")) return null;
+    if (c !== "\\") { s += c; i++; continue; }
+    const next = raw[i + 1];
+    if (next === undefined || /[1-9]/.test(next) || (next === "0" && /[0-9]/.test(raw[i + 2] ?? ""))) return null;
+    const e = escapeAt(raw, i + 1);
+    if ((next === "u" || next === "x") && e.n === 1) return null;
+    s += e.s;
+    i += 1 + e.n;
+  }
+  return s;
+}
+
+// A single-quoted string's body as it reads between double quotes: `\'` loses its backslash, `"`
+// gets one; the rest stays as written.
+const doubleQuoted = (raw: string) => raw.replace(/\\[\s\S]|"/g, (m) => (m === '"' ? '\\"' : m === "\\'" ? "'" : m));
 
 // Comments are not tokens; when `comments` is given they're collected there (for fmt and patch).
 export type Comment = { line: number; text: string };
@@ -107,27 +148,32 @@ export function lex(src: string, file: string, startLine = 1, startCol = 1, comm
     }
     if (c === '"' || c === "'") {
       adv();
+      const from = i;
       let s = "";
       while (i < src.length && src[i] !== c) {
         if (src[i] === "\n") break;
-        if (src[i] === "\\") { adv(); s += ESCAPES[src[i]] ?? src[i]; adv(); continue; }
+        if (src[i] === "\\") { adv(); const e = escapeAt(src, i); s += e.s; adv(e.n); continue; }
         s += src[i];
         adv();
       }
       if (src[i] !== c) throw new CompileError(diag("UNTERMINATED_STRING", "unterminated string", start, { fixes: [`add ${c} at the end`] }));
+      const raw = src.slice(from, i);
       adv();
-      out.push({ t: "str", v: s, loc: start });
+      out.push({ t: "str", v: s, raw: c === "'" ? doubleQuoted(raw) : raw, loc: start });
       continue;
     }
 
     if (c === "`") {
       adv();
       const quasis: string[] = [];
+      const raws: string[] = [];
       const parts: TplPart[] = [];
       let s = "";
+      let from = i;
       while (i < src.length && src[i] !== "`") {
-        if (src[i] === "\\") { adv(); s += ESCAPES[src[i]] ?? src[i]; adv(); continue; }
+        if (src[i] === "\\") { adv(); const e = escapeAt(src, i); s += e.s; adv(e.n); continue; }
         if (src[i] === "$" && src[i + 1] === "{") {
+          raws.push(src.slice(from, i));
           adv(2);
           quasis.push(s);
           s = "";
@@ -141,15 +187,17 @@ export function lex(src: string, file: string, startLine = 1, startCol = 1, comm
           }
           parts.push({ src: src.slice(i, j), line: pl, col: pc });
           adv(j - i + 1);
+          from = i;
           continue;
         }
         s += src[i];
         adv();
       }
       if (src[i] !== "`") throw new CompileError(diag("UNTERMINATED_STRING", "unterminated template", start, { fixes: ["add ` at the end"] }));
+      raws.push(src.slice(from, i));
       adv();
       quasis.push(s);
-      out.push({ t: "tpl", v: "`", loc: start, quasis, parts });
+      out.push({ t: "tpl", v: "`", loc: start, quasis, raws, parts });
       continue;
     }
 
