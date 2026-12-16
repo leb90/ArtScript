@@ -22,6 +22,9 @@ const visible = (el: Element | null): boolean => {
   return true;
 };
 
+// What `click` looks for first.
+const BUTTONS = "button, [role=button], [role=tab]";
+
 // What a test step can do, with its argument types (s: string, n: number; `?` optional).
 export const STEPS: Record<string, string> = {
   open: "s?", see: "s", notSee: "s", click: "sn?", link: "sn?", fill: "ss", press: "ss", select: "ns", check: "n", respond: "sn?o",
@@ -86,14 +89,25 @@ class Page {
     for (let n = walker.nextNode(); n; n = walker.nextNode()) if (visible(n.parentElement)) out += " " + n.textContent;
     return norm(out);
   }
-  private buttons() { return [...document.querySelectorAll<HTMLElement>("button, [role=button], [role=tab]")].filter(visible); }
+  private buttons() { return [...document.querySelectorAll<HTMLElement>(BUTTONS)].filter(visible); }
+  // Elements the app made clickable that aren't buttons: `item "x" -> ...`, `tr on:click=...`. The
+  // runtime keeps an element's click handler on it (`$click`: clicks are delegated).
+  private clickables() { return [...document.querySelectorAll<HTMLElement>("*")].filter((x) => (x as any).$click && !x.matches(BUTTONS) && visible(x)); }
   async click(label: string, index = 0) {
     // By its text or by its accessible name (aria-label, also on an icon inside): a button whose
-    // text changes can be found by a fixed aria-label.
+    // text changes can be found by a fixed aria-label. Buttons and role="button"/"tab" first; when
+    // none has the label, the other elements with a click action.
     const aria = (x: HTMLElement) => x.getAttribute("aria-label") ?? x.querySelector("[aria-label]")?.getAttribute("aria-label") ?? null;
-    const b = this.buttons().filter((x) => norm(x.textContent ?? "") === label || aria(x) === label)[index];
-    const names = this.buttons().map((x) => `"${norm(x.textContent ?? "")}"${aria(x) ? ` (aria-label "${aria(x)}")` : ""}`);
-    if (!b) throw new StepError(`no button "${label}"${index ? ` #${index + 1}` : ""}; buttons: ${names.join(", ") || "none"}`);
+    const named = (x: HTMLElement) => norm(x.textContent ?? "") === label || norm(aria(x) ?? "") === label;
+    const buttons = this.buttons();
+    const matches = buttons.filter(named);
+    const others = matches.length ? [] : this.clickables();
+    const b = (matches.length ? matches : others.filter(named))[index];
+    if (!b) {
+      const short = (s: string) => (s.length > 60 ? s.slice(0, 59) + "…" : s);
+      const name = (x: HTMLElement) => `"${short(norm(x.textContent ?? ""))}"${aria(x) ? ` (aria-label "${aria(x)}")` : ""}`;
+      throw new StepError(`no button "${label}"${index ? ` #${index + 1}` : ""}; buttons: ${buttons.map(name).join(", ") || "none"}${others.length ? `; other clickable elements: ${others.map((x) => `${x.tagName.toLowerCase()} ${name(x)}`).join(", ")}` : ""}`);
+    }
     b.click();
     await this.settle();
   }
@@ -185,12 +199,14 @@ async function run(page: Page, steps: Stmt[]) {
   }
 }
 
-export type TestResult = { name: string; ok: boolean; error?: string };
+// `skipped`: left out by `grep` (not run).
+export type TestResult = { name: string; ok: boolean; error?: string; skipped?: true };
 
 // `api`: the app's own server (`art test --api http://localhost:8787`): the page's `/api/...`
 // requests go there, from the page's own origin so its cookies work, and the tests see that
 // server's answers. `reset`: a path of it that gets a POST before each test (a clean database).
-export type TestOptions = { api?: string; reset?: string };
+// `grep`: only the tests whose name has this text (any case) run.
+export type TestOptions = { api?: string; reset?: string; grep?: string };
 
 // Forwards a request to `target` as is (method, headers, body) and its answer back. The Host stays
 // the page's, so the server's same-site checks (Origin or Referer against Host) see one site.
@@ -215,7 +231,12 @@ function post(url: URL): Promise<number> {
 export async function runTests(sources: Source[], options: TestOptions = {}): Promise<TestResult[] | { diagnostics: string[] }> {
   const r = compile(sources);
   if (!r.js) return { diagnostics: r.diagnostics.map((d) => `${d.loc.file}:${d.loc.line}:${d.loc.col} ${d.type}: ${d.msg}`) };
-  const tests = (r.program as Program).decls.filter((d): d is TestDecl => d.kind === "Test");
+  const all = (r.program as Program).decls.filter((d): d is TestDecl => d.kind === "Test");
+  const grep = options.grep?.toLowerCase();
+  const tests = grep === undefined ? all : all.filter((t) => t.description.toLowerCase().includes(grep));
+  // In the project's order, the ones left out marked as skipped.
+  const skipped = (ran: TestResult[]) => { let i = 0; return all.map((t): TestResult => (tests.includes(t) ? ran[i++] : { name: t.name, ok: true, skipped: true })); };
+  if (!tests.length) return skipped([]);
   let reg: any;
   try { reg = (await import("@happy-dom/global-registrator")).GlobalRegistrator; } catch {
     return { diagnostics: ["art test needs happy-dom: npm install --save-dev @happy-dom/global-registrator"] };
@@ -257,7 +278,7 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
     console.error = error;
     rmSync(dir, { recursive: true, force: true });
   }
-  return results;
+  return grep === undefined ? results : skipped(results);
 
   async function runOne(t: TestDecl): Promise<TestResult> {
     // A fresh server and database per test (or the app's own server, reset first when asked).

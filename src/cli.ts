@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { analyze } from "./checker.ts";
@@ -12,6 +12,7 @@ import { compile, parseProject, type Source } from "./compile.ts";
 import { defaultLang, htmlShell, serverEntry, vercelEntry, type ServerSchema } from "./codegen.ts";
 import { declContexts, projectMap } from "./context.ts";
 import { diag, formatAI, formatHuman, type Diagnostic } from "./errors.ts";
+import { isLocal, moduleFiles, specifier } from "./modules.ts";
 import { parse } from "./parser.ts";
 import { applyPatch } from "./patch.ts";
 // @ts-ignore: the runtime is plain JavaScript
@@ -50,13 +51,15 @@ const HELP = `art ${PKG.version} — the ArtScript compiler
   art check [path] [--ai]           typecheck; --ai = one JSON line per error
   art upgrade [path]                refresh the agent instructions (specs, AGENTS.md, skill, Cursor rule)
                                     after updating @artscript/core
-  art fmt [path] [--write]          canonical format (without --write it only prints)
+  art fmt [path...] [--write]       canonical format of the files or folders given (without --write
+                                    it only prints: one file as is, several each under its name)
   art patch [file|-] [--dir path] [--dry-run] [--ai]
                                     apply structured edits (reads stdin without a file)
   art add <Component...>            add official components as source: DataTable, Pagination,
                                     ConfirmButton, SearchBox, Stat, EmptyState
-  art test [path] [--api url [--reset /path]]
+  art test [path] [--grep text] [--api url [--reset /path]]
                                     run the project's test "..." { } blocks (needs happy-dom);
+                                    --grep: only those whose name has the text (any case),
                                     --api: against the app's own server, --reset: POSTed before each test
   art lsp                           language server (stdio): live errors, formatting, completion
   art mcp [--dir path]               MCP server (stdio) with art_spec, art_check, art_context, art_patch
@@ -66,7 +69,17 @@ const HELP = `art ${PKG.version} — the ArtScript compiler
   art bench                         benchmarks (only inside the ArtScript repo)
 
   [path] defaults to ./src if it exists, otherwise the current directory.
+  art <command> --help              that command's usage
 `;
+
+// The lines of HELP about one command (its line and the ones under it), or null.
+function usage(name: string): string | null {
+  const lines = HELP.split("\n");
+  const at = lines.findIndex((l) => l === `  art ${name}` || l.startsWith(`  art ${name} `));
+  if (at < 0) return null;
+  const end = lines.findIndex((l, i) => i > at && !/^ {20,}\S/.test(l));
+  return lines.slice(at, end < 0 ? undefined : end).join("\n");
+}
 
 // ---------- arguments ----------
 const argv = process.argv.slice(2);
@@ -77,7 +90,7 @@ for (let i = 1; i < argv.length; i++) {
   const a = argv[i];
   if (a.startsWith("--")) {
     const next = argv[i + 1];
-    if (next !== undefined && !next.startsWith("--") && ["--out", "--port", "--dir", "--budget", "--template", "--site", "--base", "--api", "--reset"].includes(a)) { flags.set(a, next); i++; }
+    if (next !== undefined && !next.startsWith("--") && ["--out", "--port", "--dir", "--budget", "--template", "--site", "--base", "--api", "--reset", "--grep"].includes(a)) { flags.set(a, next); i++; }
     else flags.set(a, true);
   } else pos.push(a);
 }
@@ -213,9 +226,15 @@ let shellHead = ""; // <head> tags every page of the project gets (the favicon, 
 let shellLang = "en"; // the language of the HTML shell (see defaultLang)
 // `demo` (art build --demo): the api, accounts and server fns are bundled in and run in the browser
 // (runtime/demo.js), so a full-stack app is published as static files.
-async function buildFiles(target: string, minify: boolean, maps: "inline" | "linked" | false = minify ? false : "inline", base = "/", dev = false, demo = false, slash = false): Promise<{ files: Record<string, string>; server: ServerSchema | null } | { diagnostics: Diagnostic[] }> {
+// `deps`: the files it read besides the .art sources (`art dev` rebuilds when one changes): the
+// local `use` modules and what they import, wherever they are, and the .css files and head.html.
+async function buildFiles(target: string, minify: boolean, maps: "inline" | "linked" | false = minify ? false : "inline", base = "/", dev = false, demo = false, slash = false): Promise<({ files: Record<string, string>; server: ServerSchema | null } | { diagnostics: Diagnostic[] }) & { deps: string[] }> {
   const r = compile(sources(target), { dev });
-  if (!r.js) return { diagnostics: r.diagnostics };
+  const deps = new Set<string>([...projectCss(target), join(projectRoot(target), "head.html")].map((f) => resolve(f)));
+  // The local modules the checker read (known also when the build stops at an error).
+  for (const d of r.program.decls) if (d.kind === "Use" && isLocal(d.source)) for (const f of moduleFiles(d.source, d.loc.file) ?? [specifier(d.source, d.loc.file)]) deps.add(resolve(f));
+  const local = (files: (string | undefined)[]) => { for (const f of files) if (f && !/^(<|\(disabled\):)/.test(f) && !/(^|[\\/])node_modules[\\/]/.test(f)) deps.add(resolve(f)); };
+  if (!r.js) return { diagnostics: r.diagnostics, deps: [...deps] };
   const esbuild = await import("esbuild");
   let demoEntry = "", demoFile = "";
   if (demo && r.server) {
@@ -234,9 +253,10 @@ async function buildFiles(target: string, minify: boolean, maps: "inline" | "lin
       stdin: { contents: demoEntry + r.js.replace('"./runtime.js"', JSON.stringify(RUNTIME)).replace('"./devtools.js"', JSON.stringify(DEVTOOLS)) + `\nif (!globalThis.__artSSR) start(undefined, ${JSON.stringify(base)}${slash ? ", true" : ""});\n` + (maps && r.map ? `//# sourceMappingURL=data:application/json;base64,${Buffer.from(r.map).toString("base64")}\n` : ""), resolveDir: resolve(projectRoot(target)), loader: "js", sourcefile: "app.art.js" },
       // `import()` in a `use` module becomes its own chunk, loaded only when it runs.
       bundle: true, format: "esm", platform: "browser", write: false, minify, logLevel: "silent", sourcemap: maps || false,
-      splitting: true, outdir: "/out", entryNames: "app", chunkNames: "chunks/[name]-[hash]",
+      splitting: true, outdir: "/out", entryNames: "app", chunkNames: "chunks/[name]-[hash]", metafile: true,
       define: { "process.env.NODE_ENV": minify ? '"production"' : '"development"' },
     });
+    local(Object.keys(out.metafile.inputs));
     // app.css: the runtime's styles (in their cascade layer, so what follows always wins) and every
     // .css file of the project (outside dist/public). A file, not inline styles: a strict CSP works.
     const root = projectRoot(target);
@@ -264,11 +284,12 @@ async function buildFiles(target: string, minify: boolean, maps: "inline" | "lin
     const charset = heads.find((h) => /^@charset/i.test(h)); // only valid as the file's first line
     files["app.css"] = [...(charset ? [charset] : []), ...heads.filter((h) => !/^@charset/i.test(h)), body2].join("\n");
     if (demoFile) rmSync(demoFile, { force: true });
-    return { files, server: r.server };
+    return { files, server: r.server, deps: [...deps] };
   } catch (e: any) {
     if (demoFile) rmSync(demoFile, { force: true });
     const loc = { file: target, line: 1, col: 1 };
-    return { diagnostics: (e.errors ?? [{ text: String(e) }]).map((x: any) => ({ code: "E1050", type: "UNKNOWN_MODULE", msg: x.text, loc })) };
+    local((e.errors ?? []).map((x: any) => x.location?.file)); // a module with an error: its fix rebuilds
+    return { diagnostics: (e.errors ?? [{ text: String(e) }]).map((x: any) => ({ code: "E1050", type: "UNKNOWN_MODULE", msg: x.text, loc })), deps: [...deps] };
   }
 }
 
@@ -350,6 +371,12 @@ function imageSize(file: string): { width: number; height: number } | null {
 }
 
 // ---------- commands ----------
+// `art <command> --help` (or -h) prints that command's usage and does nothing else.
+if (cmd && argv.slice(1).some((a) => a === "--help" || a === "-h")) {
+  console.log(usage(cmd) ?? HELP);
+  process.exit(0);
+}
+
 switch (cmd) {
   case "init": {
     const name = pos[0];
@@ -519,7 +546,11 @@ switch (cmd) {
   case "fmt": {
     const write = flags.has("--write");
     let failed = false;
-    for (const s of sources(pos[0] ?? defaultTarget())) {
+    // Every file or folder given, each file once. Without --write, several files print each under
+    // a `--- file` line, as `art patch --dry-run` shows them; one prints as is.
+    const all = new Map<string, Source>();
+    for (const p of pos.length ? pos : [defaultTarget()]) for (const s of sources(p)) if (!all.has(resolve(s.file))) all.set(resolve(s.file), s);
+    for (const s of all.values()) {
       let out: string;
       try {
         out = printProgram(parse(s.src, s.file));
@@ -529,7 +560,7 @@ switch (cmd) {
         failed = true;
         continue;
       }
-      if (!write) { process.stdout.write(out); continue; }
+      if (!write) { process.stdout.write(all.size > 1 ? `--- ${s.file}\n${out}` : out); continue; }
       if (out === s.src) continue;
       writeFileSync(s.file, out);
       console.log(`formatted ${s.file}`);
@@ -565,13 +596,20 @@ switch (cmd) {
 
   case "test": {
     // Runs every `test "..." { }` of the project in a simulated browser (fresh database each).
+    const target = pos[0] ?? defaultTarget();
+    // --grep text: only the tests whose name has it. A name where the path goes says so.
+    const grep = flag("--grep");
+    if (grep === true) die("usage: art test [path] --grep <text>");
+    if (pos[0] !== undefined && !existsSync(target)) die(`not found: ${target}. To run the tests whose name has "${target}": art test --grep ${JSON.stringify(target)}`);
     const { runTests } = await import("./testing.ts");
     // --api http://localhost:8787: against the app's own server; --reset /path: POSTed before each test.
-    const r = await runTests(sources(pos[0] ?? defaultTarget()), { api: flag("--api") as string | undefined, reset: flag("--reset") as string | undefined });
+    const r = await runTests(sources(target), { api: flag("--api") as string | undefined, reset: flag("--reset") as string | undefined, grep });
     if ("diagnostics" in r) { console.log(r.diagnostics.join("\n")); process.exit(1); }
-    for (const t of r) console.log(`${t.ok ? "✓" : "✗"} ${t.name.replace(/^test /, "")}${t.ok ? "" : `\n    ${t.error}`}`);
-    const failed = r.filter((t) => !t.ok).length;
-    console.log(`\n${r.length - failed} passed, ${failed} failed`);
+    const ran = r.filter((t) => !t.skipped);
+    if (grep !== undefined && !ran.length) die(`no test's name has ${JSON.stringify(grep)} (${r.length} test${r.length === 1 ? "" : "s"})`);
+    for (const t of ran) console.log(`${t.ok ? "✓" : "✗"} ${t.name.replace(/^test /, "")}${t.ok ? "" : `\n    ${t.error}`}`);
+    const failed = ran.filter((t) => !t.ok).length;
+    console.log(`\n${ran.length - failed} passed, ${failed} failed${grep !== undefined ? `, ${r.length - ran.length} skipped` : ""}`);
     process.exit(failed ? 1 : 0);
   }
 
@@ -633,8 +671,26 @@ switch (cmd) {
     const dataDir = join(projectRoot(target), ".art", "data");
     let api: (((req: unknown, res: unknown) => Promise<boolean>) & { stop?: () => void }) | null = null;
     let apiSchema = "";
+    // The files the app is built from besides its .art files (see buildFiles), and the local modules
+    // the server fns import (with what those import): a change to one rebuilds.
+    const deps = new Set<string>();
+    const serverDeps = new Set<string>();
+    // Node keeps a module once imported: the server fns' local modules are imported again after a
+    // change as new modules, with the import's version in their URL (packages stay as they are).
+    let version = 0, serverStale = false;
+    (await import("node:module")).registerHooks?.({
+      resolve(spec, context, next) {
+        const r = next(spec, context);
+        const v = /[?&]art-dev=(\d+)/.exec(context.parentURL ?? "")?.[1];
+        if (!v || !context.conditions?.includes("import") || !r.url.startsWith("file:") || /\/node_modules\//.test(r.url)) return r;
+        const url = r.url.replace(/[?#].*$/, "");
+        serverDeps.add(fileURLToPath(url));
+        return { ...r, url: `${url}?art-dev=${v}` };
+      },
+    });
     const rebuild = async (): Promise<boolean> => {
       const r = await buildFiles(target, false, "inline", "/", true);
+      for (const f of r.deps) deps.add(f);
       if ("diagnostics" in r) {
         lastError = r.diagnostics.map(formatHuman).join("\n\n");
         console.log(lastError);
@@ -643,28 +699,42 @@ switch (cmd) {
       files = r.files;
       lastError = null;
       const schema = JSON.stringify(r.server);
-      if (schema !== apiSchema) {
+      if (schema !== apiSchema || serverStale) {
         apiSchema = schema;
+        serverStale = false;
+        // What can't load is shown like a compile error and retried on the next save: a module of
+        // the server fns that fails (a .ts being edited), or a migration that can't run (a new
+        // required field without a default).
+        const failed = (message: string) => {
+          api?.stop?.();
+          api = null;
+          apiSchema = "";
+          lastError = message;
+          console.log(lastError);
+          return false;
+        };
         // Server fns are written next to the project so their `use` imports resolve like the app's.
         let fns = {}, jobs = {};
         if (r.server) {
           const file = join(projectRoot(target), ".art", `server-fns-${Date.now()}.mjs`);
           mkdirSync(dirname(file), { recursive: true });
           writeFileSync(file, r.server.fns);
-          ({ fns, jobs } = await import(pathToFileURL(file).href));
-          rmSync(file, { force: true });
+          try {
+            ({ fns, jobs } = await import(`${pathToFileURL(file).href}?art-dev=${++version}`));
+          } catch (e) {
+            // Node's message (with the code it points at) and the first frame outside Node itself.
+            const lines = String((e as Error)?.stack ?? e).replace(/\?art-dev=\d+/g, "").replace(/file:\/\//g, "").split("\n");
+            const frame = lines.find((l) => /^\s+at .*\//.test(l) && !/node:internal/.test(l));
+            return failed([...lines.filter((l) => !/^\s+at /.test(l)), ...(frame ? [frame] : [])].join("\n").trim());
+          } finally {
+            rmSync(file, { force: true });
+          }
         }
         try {
           api?.stop?.(); // the previous build's jobs
           api = r.server ? await createApi(r.server, dataDir, fns, jobs) : null;
         } catch (e) {
-          // A migration that can't run (a new required field without a default): shown like a
-          // compile error, retried on the next save.
-          api = null;
-          apiSchema = "";
-          lastError = (e as Error).message;
-          console.log(lastError);
-          return false;
+          return failed((e as Error).message);
         }
       }
       return true;
@@ -724,18 +794,39 @@ switch (cmd) {
     server.on("listening", () => console.log(`\n  ArtScript dev → http://localhost:${port}\n  edit ${target}/ and it reloads · Ctrl+C to quit${apiSchema ? `\n  data: ${data}` : ""}\n`));
     server.listen(port);
 
-    const watchDir = isDir(target) ? target : dirname(target);
+    const watchDir = resolve(isDir(target) ? target : dirname(target));
     let timer: ReturnType<typeof setTimeout> | undefined;
-    watch(watchDir, { recursive: true }, (_e, changed) => {
-      if (!changed || !/\.(art|css)$/.test(String(changed)) || String(changed).includes("dist")) return;
+    const changed = (file: string) => {
+      if (serverDeps.has(file)) serverStale = true;
       clearTimeout(timer);
       timer = setTimeout(async () => {
         const ok = await rebuild();
-        if (ok) console.log(`rebuilt (${String(changed)})`);
+        watchDeps();
+        if (ok) console.log(`rebuilt (${relative(process.cwd(), file) || file})`);
         const msg = ok ? "reload" : JSON.stringify(lastError);
         for (const c of clients) c.write(`data: ${msg}\n\n`);
       }, 50);
+    };
+    // The .art and .css files under the target (not in dist/, node_modules/ or a hidden folder such
+    // as .art/, where the dev data lives), and the files the app is built from.
+    watch(watchDir, { recursive: true }, (_e, name) => {
+      if (!name) return;
+      const file = resolve(watchDir, String(name));
+      const art = /\.(art|css)$/.test(file) && !String(name).split(/[\\/]/).some((p) => p === "dist" || p === "node_modules" || p.startsWith("."));
+      if (art || deps.has(file) || serverDeps.has(file)) changed(file);
     });
+    // Those outside the target (`use "../lib/x.ts"`, a .css at the project root): their folders.
+    const folders = new Map<string, ReturnType<typeof watch>>();
+    const watchDeps = () => {
+      for (const f of [...deps, ...serverDeps]) {
+        const dir = dirname(f);
+        if (dir === watchDir || dir.startsWith(watchDir + sep) || folders.has(dir) || !isDir(dir)) continue;
+        const w = watch(dir, (_e, name) => { if (name && (deps.has(join(dir, String(name))) || serverDeps.has(join(dir, String(name))))) changed(join(dir, String(name))); });
+        w.on("error", () => { w.close(); folders.delete(dir); });
+        folders.set(dir, w);
+      }
+    };
+    watchDeps();
     break;
   }
 
@@ -752,6 +843,7 @@ switch (cmd) {
     break;
 
   default:
-    console.log(HELP);
-    if (cmd && cmd !== "help" && cmd !== "--help") process.exit(1);
+    // `art help fmt`: that command's usage.
+    console.log((cmd === "help" && pos[0] && usage(pos[0])) || HELP);
+    if (cmd && cmd !== "help" && cmd !== "--help" && cmd !== "-h") process.exit(1);
 }

@@ -4,7 +4,7 @@ import type {
 import { ELEMENTS } from "./elements.ts";
 import { CompileError, diag, type Diagnostic } from "./errors.ts";
 import { lex, type Comment, type Token } from "./lexer.ts";
-import { printExpr } from "./printer.ts";
+import { printExpr, templatePart } from "./printer.ts";
 
 const BINARY_PREC: Record<string, number> = {
   "??": 1, "||": 2, "&&": 3, "|": 3.2, "^": 3.4, "&": 3.6,
@@ -993,7 +993,8 @@ class Parser {
     const t = this.tok;
     const loc: Loc = t.loc;
     if (t.t === "num") { this.next(); return { kind: "Num", value: Number(t.v), ...(String(Number(t.v)) === t.v ? {} : { raw: t.v }), loc }; }
-    if (t.t === "str") { this.next(); return { kind: "Str", value: t.v, loc }; }
+    // A literal written otherwise than fmt's plain form (`\u00a0`, a literal tab) keeps its text.
+    if (t.t === "str") { this.next(); return { kind: "Str", value: t.v, ...(t.raw !== undefined && t.raw !== JSON.stringify(t.v).slice(1, -1) ? { raw: t.raw } : {}), loc }; }
     if (t.t === "regex") { this.next(); return { kind: "Regex", source: t.v, loc }; }
     if (t.t === "tpl") {
       this.next();
@@ -1003,7 +1004,8 @@ class Parser {
         sub.expectEnd();
         return e;
       });
-      return { kind: "Template", quasis: t.quasis!, exprs, loc };
+      const raws = t.raws?.some((r, i) => r !== templatePart(t.quasis![i])) ? { raws: t.raws } : {};
+      return { kind: "Template", quasis: t.quasis!, exprs, ...raws, loc };
     }
     if (t.t === "id") {
       this.next();

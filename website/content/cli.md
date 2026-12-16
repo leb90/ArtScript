@@ -1,6 +1,6 @@
 # CLI
 
-Every command is `art <command>`. In a project created with `art init`, run them with `npx art` or through the npm scripts (`npm run dev`, `npm run build`, `npm run check`). A `[path]` defaults to `./src` if it exists, otherwise the current directory.
+Every command is `art <command>`; `art <command> --help` prints its usage. In a project created with `art init`, run them with `npx art` or through the npm scripts (`npm run dev`, `npm run build`, `npm run check`). A `[path]` defaults to `./src` if it exists, otherwise the current directory.
 
 ## Projects
 
@@ -10,7 +10,7 @@ Creates a project: `src/app.art`, `public/`, the spec for your agent (`ARTSCRIPT
 
 ### `art dev [path] [--port 3000]`
 
-The development server: compiles on every save and reloads the page, serves the api with a local database in `.art/data/`, and prints emails instead of sending them.
+The development server: compiles on every save (of the `.art` and `.css` files, and of the `.ts`/`.js` modules the app and its server fns import, with what those import) and reloads the page, serves the api with a local database in `.art/data/`, and prints emails instead of sending them.
 
 Dev tools: press Alt+A in the page (or click the "art" badge at the bottom right) for a panel with every mounted component and its props, states, computed and data, live. Click a state's value to change it; what each update writes to the page flashes. From the console, or for an agent driving the browser, `__art.snapshot()` returns the same as plain objects. None of this is in the production build.
 
@@ -31,9 +31,9 @@ The production build: `index.html`, one minified `app.js` (the runtime and every
 
 Typechecks the project. Each error has a code, a location, what was expected and found, and the suggested fixes. `--ai` prints one JSON line per error.
 
-### `art fmt [path] [--write]`
+### `art fmt [path...] [--write]`
 
-The canonical format. Without `--write` it prints the result; with it, it rewrites the files.
+The canonical format of the files and folders given. Without `--write` it prints the result (several files each under a `--- file` line); with it, it rewrites them. The text of strings, templates and regexes stays as written (a no-break space, `\u00a0`, `\n`).
 
 ### `art patch [file|-] [--dir path] [--dry-run] [--ai]`
 
@@ -47,9 +47,11 @@ Compact context for a model. Without names, the project map (models, apis, compo
 
 Copies official components into the project as source: `DataTable`, `Pagination`, `ConfirmButton`, `SearchBox`, `Stat`, `EmptyState`.
 
-### `art test [path] [--api url [--reset /path]]`
+### `art test [path] [--grep text] [--api url [--reset /path]]`
 
 Runs every `test "..." { }` block in a simulated browser, with the real api and a fresh database for each test.
+
+- `--grep torneos`: only the tests whose name has that text (in any case); the summary says how many it skipped.
 
 - `--api http://localhost:8787`: for an app with a server of its own. The page's `/api/...` requests go to that server (from the page's origin, so sessions work), and the tests see its answers and messages.
 - `--reset /api/_test/reset`: a path of that server that gets a `POST` before each test, so each one starts from clean data.

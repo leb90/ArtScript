@@ -137,8 +137,8 @@ export type Stmt =
 
 export type Expr =
   | { kind: "Num"; value: number; raw?: string; loc: Loc } // raw: as written when not plain decimal (0xff, 1e3)
-  | { kind: "Str"; value: string; loc: Loc }
-  | { kind: "Template"; quasis: string[]; exprs: Expr[]; loc: Loc }
+  | { kind: "Str"; value: string; raw?: string; loc: Loc } // raw: its text as written (between double quotes) when not fmt's plain form
+  | { kind: "Template"; quasis: string[]; exprs: Expr[]; raws?: string[]; loc: Loc } // raws: its parts as written, likewise
   | { kind: "Bool"; value: boolean; loc: Loc }
   | { kind: "Null"; loc: Loc }
   | { kind: "Ident"; name: string; loc: Loc }
