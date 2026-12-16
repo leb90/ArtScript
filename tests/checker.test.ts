@@ -29,6 +29,16 @@ test("JS globals are allowed", () => {
   assert.deepEqual(types("page A {\n  state t = Date.now()\n  text Math.round(t / 1000)\n}"), []);
 });
 
+test("web globals that browsers and Node 24 share are known (AbortSignal.timeout in a server fn)", () => {
+  const src = 'server fn rate() {\n  let r = await fetch("https://api.example.com/rate", { signal: AbortSignal.timeout(6000) })\n  return await r.json()\n}';
+  assert.deepEqual(types(src), []);
+  const names = ["AbortSignal", "AbortController", "structuredClone", "queueMicrotask", "TextEncoder", "TextDecoder", "Blob", "FormData", "Headers", "Request", "Response", "crypto",
+    "Event", "EventTarget", "DOMException", "encodeURI", "decodeURI", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AggregateError", "WeakRef",
+    "ReadableStream", "WritableStream", "TransformStream", "TextEncoderStream", "TextDecoderStream", "CompressionStream", "DecompressionStream", "BroadcastChannel", "MessageChannel", "BigInt64Array", "BigUint64Array"];
+  assert.deepEqual(types(`page P {\n  fn all() {\n    return [${names.join(", ")}]\n  }\n}\nserver fn all() {\n  return [${names.join(", ")}].length\n}`), []);
+  for (const n of names) assert.notEqual(typeof (globalThis as Record<string, unknown>)[n], "undefined", `${n} exists in Node`);
+});
+
 test("UNKNOWN_FIELD on models", () => {
   const [d] = errs(USER + "component C(u: User) {\n  text u.nme\n}");
   assert.equal(d.type, "UNKNOWN_FIELD");
@@ -74,6 +84,26 @@ test("mutating fields of a model received as a prop is allowed", () => {
 test("unknown elements, props and flags suggest alternatives", () => {
   const ds = errs('page P {\n  colum gap=2 {\n  }\n  row gpa=2 {\n  }\n  button "x" primry\n}');
   assert.deepEqual(ds.map((d) => [d.type, d.fixes?.[0]]), [["UNKNOWN_ELEMENT", "column"], ["UNKNOWN_PROP", "gap"], ["UNKNOWN_PROP", "primary"]]);
+});
+
+test("title= goes on any element; tag= on a cell or a button says what to write instead", () => {
+  assert.deepEqual(types('page P {\n  state n = 0\n  button "+" title="Add one" -> n++\n  text "y" title=`${n} items`\n  icon "check" title="Done"\n  table {\n    tr {\n      th "Total" title="All"\n      td n title="Count"\n    }\n  }\n}'), []);
+  const [d] = errs('page P {\n  table {\n    tr {\n      td "Total" tag=strong\n    }\n  }\n}');
+  assert.equal(d.type, "UNKNOWN_PROP");
+  assert.match(d.msg, /'td' is always a <td>/);
+  assert.deepEqual(d.fixes, ['td "Total" bold', 'td { text "Total" tag=strong }']);
+  const [b] = errs('page P {\n  button "Go" tag=h1\n}');
+  assert.deepEqual(b.fixes, ['button { text "Go" tag=h1 }']);
+});
+
+test("a computed can't be bound: the fix says to bind a state that follows it", () => {
+  const [d] = errs('page P {\n  state n = 1\n  computed double = n * 2\n  select double options=[2, 4]\n}');
+  assert.equal(d.type, "NOT_BINDABLE");
+  assert.match(d.msg, /`double` is a computed/);
+  assert.ok(d.fixes?.some((f) => f.includes("state picked = double")), JSON.stringify(d.fixes));
+  const [c] = errs('page P {\n  state items = [1]\n  computed empty = items.length == 0\n  checkbox empty\n}');
+  assert.equal(c.type, "NOT_BINDABLE");
+  assert.ok(c.fixes?.some((f) => f.includes("on:change")), JSON.stringify(c.fixes));
 });
 
 test("enum prop values", () => {

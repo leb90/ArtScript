@@ -87,7 +87,12 @@ function makeTable(schema, store, save, name, { model, access, readonly }) {
     }
     return r;
   };
-  const mine = (me) => (access === "private" && me !== ALL ? (r) => r.owner === (me ? String(me[userKey]) : "\0none") : () => true);
+  // A private accounts api also shows each user their own account, whoever owns it.
+  const mine = (me) => {
+    if (access !== "private" || me === ALL) return () => true;
+    const id = me ? String(me[userKey]) : "\0none";
+    return (r) => r.owner === id || (isAuth && String(r[key]) === id);
+  };
   const field = (f) => {
     if (!(f in fields)) throw new HttpError(400, "BAD_QUERY", `${model} has no field '${f}'`, { field: f, expected: Object.keys(fields).join("|") });
     return f;
@@ -112,7 +117,9 @@ function makeTable(schema, store, save, name, { model, access, readonly }) {
     return r;
   };
   const byEmail = (email) => rows().find((r) => r.email === email) ?? null;
-  const check = (row, me) => {
+  // `typed`: the row's password is one a person typed: its rules apply, then it is hashed (not to
+  // the stored hash when another field changes).
+  const check = (row, me, typed = true) => {
     for (const [f, { api, list }] of Object.entries(refs)) {
       const t = tables[api];
       const v = row[f];
@@ -131,7 +138,7 @@ function makeTable(schema, store, save, name, { model, access, readonly }) {
     for (const [f, r] of Object.entries(schema.rules?.[model] ?? {})) {
       const v = row[f];
       const bad = (expected, actual) => { throw new HttpError(400, "VALIDATION", `invalid ${f}: expected ${expected}, got ${actual}`, { field: f, expected, actual }); };
-      if (v === null || v === undefined) continue;
+      if (v === null || v === undefined || (isAuth && f === "password" && !typed)) continue;
       if (/^File/.test(fields[f])) {
         for (const file of Array.isArray(v) ? v : [v]) {
           if (r.max !== undefined && file.size > r.max) bad(`at most ${r.max} bytes`, `${file.size} bytes`);
@@ -148,7 +155,7 @@ function makeTable(schema, store, save, name, { model, access, readonly }) {
         if (other && other[key] !== row[key]) throw new HttpError(409, "CONFLICT", `${f} ${JSON.stringify(v)} is already used`, { field: f });
       }
     }
-    if (isAuth && !String(row.password).startsWith("demo$")) {
+    if (isAuth && typed) {
       if (row.password.length < MIN_PASSWORD) throw new HttpError(400, "VALIDATION", `invalid password: expected at least ${MIN_PASSWORD} characters`, { field: "password", expected: `String (min ${MIN_PASSWORD})`, actual: `${row.password.length} characters` });
       row.password = hashed(row.password);
     }
@@ -181,6 +188,8 @@ function makeTable(schema, store, save, name, { model, access, readonly }) {
       for (const [f, t] of Object.entries(fields)) if (row[f] === undefined && t.endsWith("[]")) row[f] = [];
       if (key && (row[key] === undefined || row[key] === null)) row[key] = uuid();
       if (access === "private" && me && me !== ALL) row.owner = String(me[userKey]);
+      // An account of a private accounts api is its own owner (unless a server fn gave it one).
+      if (access === "private" && isAuth && (row.owner === undefined || row.owner === null)) row.owner = String(row[key]);
       check(row, me);
       if (peek(row[key])) throw new HttpError(409, "CONFLICT", `${key} '${row[key]}' already exists`);
       rows().push(row);
@@ -189,10 +198,12 @@ function makeTable(schema, store, save, name, { model, access, readonly }) {
     },
     update(id, changes, me, replace = false) {
       const prev = find(id, me);
-      const fixed = { ...(key ? { [key]: prev[key] } : {}), ...(access === "private" ? { owner: prev.owner } : {}) };
+      const owner = isAuth ? (prev.owner ?? String(prev[key])) : prev.owner; // an account without one becomes its own
+      const fixed = { ...(key ? { [key]: prev[key] } : {}), ...(access === "private" ? { owner } : {}) };
       const row = { ...(replace ? {} : structuredClone(prev)), ...structuredClone(changes ?? {}), ...fixed };
-      if (isAuth && changes.password === undefined) row.password = prev.password;
-      check(row, me);
+      const typed = !isAuth || changes?.password !== undefined;
+      if (!typed) row.password = prev.password;
+      check(row, me, typed);
       rows()[rows().indexOf(prev)] = row;
       save();
       return out(row);
@@ -269,7 +280,9 @@ export function installDemo(schema, fns = {}, jobs = {}, base = "") {
       if (a[1] === "logout" || a[1] === "logout-all") { store.session = null; save(); return [204]; }
       if (a[1] === "signup") {
         const verifies = schema.models[users.model]?.verified === "Bool";
-        const user = users.create({ ...body, ...(hasRoles ? { role: users.hasAdmin() ? "user" : "admin" } : {}), ...(verifies ? { verified: true } : {}) }, ALL);
+        const fields = { ...body, ...(hasRoles ? { role: users.hasAdmin() ? "user" : "admin" } : {}), ...(verifies ? { verified: true } : {}) };
+        if (users.access === "private") delete fields.owner; // the new account is its own owner
+        const user = users.create(fields, ALL);
         store.session = String(user[users.key]);
         save();
         return [201, user];

@@ -16,7 +16,8 @@ export type ElementSpec = {
 };
 
 const LAYOUT = ["gap", "pad", "align", "justify"];
-const COMMON = ["class", "style", "id", "ref", "role", "animate", "delay", "duration", "hover"];
+// `title` is HTML's global attribute (a tooltip), not the `title` element.
+const COMMON = ["class", "style", "id", "title", "ref", "role", "animate", "delay", "duration", "hover"];
 // Motion without code: `reveal` appears on scroll (siblings one after another), `stagger` delays a
 // container's children one after another. `animate=` and `hover=` take the values below.
 const COMMON_FLAGS = ["reveal", "stagger"];

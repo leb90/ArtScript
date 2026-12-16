@@ -416,7 +416,12 @@ function makeTable(schema, s, name, { model, access, readonly }) {
     }
     return r;
   };
-  const scope = (me) => (access === "private" && me !== ALL ? { sql: "owner = ?", args: [me ? String(me[userKey]) : NOBODY] } : null);
+  // A private accounts api also shows each user their own account, whoever owns it.
+  const scope = (me) => {
+    if (access !== "private" || me === ALL) return null;
+    const id = me ? String(me[userKey]) : NOBODY;
+    return isAuth ? { sql: "(owner = ? OR id = ?)", args: [id, id] } : { sql: "owner = ?", args: [id] };
+  };
 
   // { where, search, sort, limit, offset } → SQL. Field names are checked against the model.
   const field = (f) => {
@@ -458,7 +463,10 @@ function makeTable(schema, s, name, { model, access, readonly }) {
     return parse(r);
   };
   const byEmail = async (email) => parse(await s.get(`SELECT data FROM ${T} WHERE ${sql.eq("email", kind("email"))}`, [sql.value(email, kind("email"))]));
-  const check = async (row, me) => {
+  // `typed`: the row's password is one a person typed (sign-up, reset, a change of password): the
+  // field's rules apply to it, then it is hashed. Otherwise it is the stored hash (another field
+  // changes) or one the server made up (OAuth), and the rules of `password` don't apply to it.
+  const check = async (row, me, typed = true) => {
     // A relation takes the referenced row or its id, and the row must exist (and be visible).
     for (const [f, { api, list }] of Object.entries(refs)) {
       const t = tables[api];
@@ -493,7 +501,7 @@ function makeTable(schema, s, name, { model, access, readonly }) {
     // Field rules: min/max (length of text or lists, value of numbers), match, unique.
     for (const [f, r] of Object.entries(schema.rules?.[model] ?? {})) {
       const v = row[f];
-      if (v === null || v === undefined || /^File/.test(fields[f])) continue;
+      if (v === null || v === undefined || /^File/.test(fields[f]) || (isAuth && f === "password" && !typed)) continue;
       const size = typeof v === "number" ? v : v.length;
       const unit = typeof v === "number" ? "" : Array.isArray(v) ? " items" : " characters";
       const bad = (expected, actual) => { throw new HttpError(400, "VALIDATION", `invalid ${f}: expected ${expected}, got ${actual}`, { field: f, expected, actual }); };
@@ -505,8 +513,8 @@ function makeTable(schema, s, name, { model, access, readonly }) {
         if (other && other[key] !== row[key]) throw new HttpError(409, "CONFLICT", `${f} ${JSON.stringify(v)} is already used`, { field: f });
       }
     }
-    if (isAuth && !isHashed(row.password)) {
-      if (row.password.length < MIN_PASSWORD) throw new HttpError(400, "VALIDATION", `invalid password: expected at least ${MIN_PASSWORD} characters`, { field: "password", expected: `String (min ${MIN_PASSWORD})`, actual: `${row.password.length} characters` });
+    if (isAuth && (typed || !isHashed(row.password))) {
+      if (typed && row.password.length < MIN_PASSWORD) throw new HttpError(400, "VALIDATION", `invalid password: expected at least ${MIN_PASSWORD} characters`, { field: "password", expected: `String (min ${MIN_PASSWORD})`, actual: `${row.password.length} characters` });
       row.password = hashPassword(row.password);
     }
     if (isAuth) {
@@ -551,14 +559,17 @@ function makeTable(schema, s, name, { model, access, readonly }) {
     },
     get: async (id, me) => out(await find(id, me)),
     hasAdmin: async () => !!(await s.get(`SELECT 1 FROM ${T} WHERE ${sql.eq("role", kind("role"))} LIMIT 1`, [sql.value("admin", kind("role"))])),
-    async create(body, me) {
+    // `typed`: see `check` (false only for the password OAuth makes up).
+    async create(body, me, typed = true) {
       const row = { ...body };
       for (const [f, v] of Object.entries(defaults)) if (row[f] === undefined) row[f] = structuredClone(v);
       // A list left out starts empty.
       for (const [f, t] of Object.entries(fields)) if (row[f] === undefined && t.endsWith("[]")) row[f] = [];
       if (key && (row[key] === undefined || row[key] === null)) row[key] = randomUUID();
       if (access === "private" && me && me !== ALL) row.owner = String(me[userKey]);
-      await check(row, me);
+      // An account of a private accounts api is its own owner (unless a server fn gave it one).
+      if (access === "private" && isAuth && (row.owner === undefined || row.owner === null)) row.owner = String(row[key]);
+      await check(row, me, typed);
       const taken = () => new HttpError(409, "CONFLICT", `${key} '${row[key]}' already exists`);
       if (await s.get(`SELECT 1 FROM ${T} WHERE id = ?`, [String(row[key])])) throw taken();
       try {
@@ -573,11 +584,15 @@ function makeTable(schema, s, name, { model, access, readonly }) {
     // The key and the owner never change; `replace` (PUT) drops omitted fields, update (PATCH) merges.
     async update(id, changes, me, replace = false) {
       const prev = await find(id, me);
-      const fixed = { ...(key ? { [key]: prev[key] } : {}), ...(access === "private" ? { owner: prev.owner } : {}) };
+      // An account stored without an owner (before 0.3.2) becomes its own.
+      const owner = isAuth ? (prev.owner ?? String(prev[key])) : prev.owner;
+      const fixed = { ...(key ? { [key]: prev[key] } : {}), ...(access === "private" ? { owner } : {}) };
       const row = { ...(replace ? {} : prev), ...changes, ...fixed };
-      if (isAuth && changes.password === undefined) row.password = prev.password;
-      await check(row, me);
-      await s.run(`UPDATE ${T} SET data = ${sql.json} WHERE id = ?`, [JSON.stringify(row), String(prev[key])]);
+      const typed = !isAuth || changes.password !== undefined;
+      if (!typed) row.password = prev.password;
+      await check(row, me, typed);
+      if (access === "private") await s.run(`UPDATE ${T} SET data = ${sql.json}, owner = ? WHERE id = ?`, [JSON.stringify(row), row.owner ?? null, String(prev[key])]);
+      else await s.run(`UPDATE ${T} SET data = ${sql.json} WHERE id = ?`, [JSON.stringify(row), String(prev[key])]);
       await changedHook(name);
       return out(row);
     },
@@ -1001,12 +1016,13 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
         let user = await users.byEmail(prof.email);
         if (!user) {
           const m = schema.models[users.model];
+          // The password is made up (nobody types it): the rules of `password` don't apply to it.
           user = await users.create({
             email: prof.email, password: randomBytes(24).toString("hex"),
             ...("name" in m && /^String/.test(m.name) ? { name: prof.name || prof.email.split("@")[0] } : {}),
             ...(hasRoles ? { role: (await users.hasAdmin()) ? "user" : "admin" } : {}),
             ...(verifies ? { verified: true } : {}),
-          }, ALL);
+          }, ALL, false);
         } else if (verifies && !user.verified) await users.update(user[users.key], { verified: true }, ALL);
         const session = await startSession(req, user);
         res.writeHead(302, { location: "/", "set-cookie": [session["set-cookie"], `${stateCookie}=; Path=/api/_auth/oauth; Max-Age=0`] }).end();
@@ -1027,9 +1043,11 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
           return send(res, 204, undefined, { "set-cookie": `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0` }), true;
         }
         if (a[1] === "signup") {
-          // Nobody picks their own role (the first account is the admin, the rest are users) and
-          // nobody marks their own email as verified.
+          // Nobody picks their own role (the first account is the admin, the rest are users),
+          // nobody marks their own email as verified, and in a private accounts api the new
+          // account is its own owner.
           const fields = { ...body, ...(hasRoles ? { role: (await users.hasAdmin()) ? "user" : "admin" } : {}), ...(verifies ? { verified: false } : {}) };
+          if (users.access === "private") delete fields.owner;
           const user = await users.create(fields, ALL);
           if (verifies) await mailToken(req, user, "verify", "Confirm your email", "/verify-email", "Confirm your email address");
           return send(res, 201, user, await startSession(req, user)), true;

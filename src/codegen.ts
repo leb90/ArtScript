@@ -338,7 +338,10 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
     const scope = new Scope(null);
     for (const name of ["db", "me", "fail", "email", ...f.params.flatMap(boundNames)]) scope.vars.set(name, { kind: "param" });
     g.stmts(awaitDb(f.body), scope);
-    out.push(`  async ${f.name}({ db, me, fail, email }${f.params.map((p, i) => `, ${p}${f.defaults?.[i] ? ` = ${g.expr(f.defaults[i]!, scope)}` : ""}`).join("")}) {`, ...g.lines, "  },");
+    // A parameter named like one of them (`server fn invite(email)`) hides it, as in JavaScript.
+    const own = new Set(f.params.flatMap(boundNames));
+    const ctx = ["db", "me", "fail", "email"].filter((n) => !own.has(n)).join(", ");
+    out.push(`  async ${f.name}({ ${ctx} }${f.params.map((p, i) => `, ${p}${f.defaults?.[i] ? ` = ${g.expr(f.defaults[i]!, scope)}` : ""}`).join("")}) {`, ...g.lines, "  },");
   }
   out.push("};");
   // Scheduled jobs: { name: { every: ms, run } }.
@@ -770,7 +773,8 @@ class ComponentGen {
         const opts = options ? `() => ${this.expr(options, scope)}` : "() => []";
         if (spec.bind === "choice") this.emit(`$.$choice(${v}, "${el.tag}", ${opts}, ${get}, ($v) => ${set});`);
         else {
-          const mode = spec.bind ?? (inputType === "checkbox" ? "checked" : inputType === "number" ? "number" : "value");
+          // A slider's value is a number too.
+          const mode = spec.bind ?? (inputType === "checkbox" ? "checked" : inputType === "number" || inputType === "range" ? "number" : "value");
           this.emit(`$.$bind(${v}, ${get}, ($v) => ${set}, "${mode}");`);
         }
       }
@@ -826,7 +830,7 @@ class ComponentGen {
       if (!p.value && /^(aria|data)-/.test(p.name)) this.emit(`${v}.setAttribute(${JSON.stringify(p.name)}, "true");`);
       if (!p.value) continue;
       if (p.name === "class") this.attr(v, "className", p.value, scope, (s) => `${JSON.stringify("a-icon" + flags + " ")} + ${s}`);
-      else if (p.name === "id" || p.name === "style" || p.name === "role" || /^(aria|data)-/.test(p.name)) this.attr(v, p.name, p.value, scope);
+      else if (p.name === "id" || p.name === "title" || p.name === "style" || p.name === "role" || /^(aria|data)-/.test(p.name)) this.attr(v, p.name, p.value, scope);
     }
   }
 
