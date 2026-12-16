@@ -72,7 +72,7 @@ To store the tasks on the server instead: `api tasks: Task` at the top, `data ta
 |---|---|---|---|
 | `text` `title` | text and/or inline `{ children }` | | bold muted small large danger; `tag=h1|p|…` |
 | `button` | text | click | disabled; primary danger small |
-| `input` `textarea` | state (two-way) | Enter | placeholder type label disabled autocomplete inputmode name; required (`type=text|number|email|password|date|search|checkbox`) |
+| `input` `textarea` | state (two-way) | Enter | placeholder type label disabled autocomplete inputmode name; required (`type=text|number|range|email|password|date|search|checkbox`; number and range bind a Number) |
 | `select` `radio` `tabs` | state | change | options=[...] label |
 | `checkbox` | Bool state | change | label |
 | `file` | File state | change | accept; multiple |
@@ -84,7 +84,7 @@ To store the tasks on the server instead: `api tasks: Task` at the top, `data ta
 | `list` > `item`, `table` > `tr` > `th` `td` | text | item/tr: click | |
 | `canvas` | — | | width height |
 
-- Every element takes `class style id role aria-* data-* tabindex`. `gap=4` = 16px. Responsive: `grid cols=1 md:cols=3`.
+- Every element takes `class style id title role aria-* data-* tabindex` (`title=` is the tooltip). `gap=4` = 16px. Responsive: `grid cols=1 md:cols=3`.
 - Motion without code: `reveal` (appears on scroll, siblings one after another), `animate=rise|fade|zoom|slide-left|slide-right|pop` with `delay=200` (ms), `stagger` on a container, `hover=lift|grow|glow`. Backgrounds: `art add MeshBackground Particles`.
 - Conditional flag: `text t.title muted=t.done`. Other events: `card on:mouseenter=(hover = true)` (`event` is available).
 - `if cond { } else if { } else { }` and `for x, i in xs key x.id { }` inside the view.
@@ -93,7 +93,7 @@ To store the tasks on the server instead: `api tasks: Task` at the top, `data ta
 
 ## Backend
 
-- `api items: Item` → `api.items.list({ where, search, sort: "-price", limit, offset })`, `count()`, `get(id)` (`T?`), `create(obj)`, `update(id, changes)`, `remove(id)`. After the model: `login` (needs a session), `private` (rows per user; the model needs `owner: ID`), `admin`, `readonly`.
+- `api items: Item` → `api.items.list({ where, search, sort: "-price", limit, offset })`, `count()`, `get(id)` (`T?`), `create(obj)`, `update(id, changes)`, `remove(id)`. After the model: `login` (needs a session), `private` (rows per user; the model needs `owner: ID`; an account of a private accounts api is its own owner), `admin`, `readonly`.
 - Errors: `try { await api.items.create(obj) } catch (e) { msg = e.message }`; `e.details.field` names the invalid field, `e.status` is 409 for a taken `unique` value.
 - Accounts, exactly:
   ```

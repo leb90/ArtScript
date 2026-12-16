@@ -55,6 +55,14 @@ test("server fn: db is synchronous, me/fail exist, return type reaches the clien
   assert.deepEqual(types(`${BASE}page P {\n  text db.users.list().length\n}`), ["UNDEFINED_NAME"]);
 });
 
+test("server fn: a parameter may be named like db, me, fail or email (it hides it)", async () => {
+  const r = compile([{ file: "a.art", src: `${BASE}auth users\nserver fn invite(email, me) {\n  return { email, me, users: db.users.count() }\n}\n` }]);
+  assert.deepEqual(r.diagnostics, []);
+  const { fns } = await import(`data:text/javascript,${encodeURIComponent(r.server!.fns)}`);
+  const db = { users: { count: async () => 3 } };
+  assert.deepEqual(await fns.invite({ db, me: null, fail() {}, email() {} }, "a@x.co", "x"), { email: "a@x.co", me: "x", users: 3 });
+});
+
 test("fmt: auth, access modifiers and server fns round-trip canonically", () => {
   assert.equal(printProgram(parse(NOTES, "n")), NOTES);
 });
@@ -122,6 +130,113 @@ test("server: sessions, private rows, account protection and server fns", async 
   assert.equal((await relog("GET", "notes")).body.length, 1);
   await relog("POST", "_auth/logout");
   assert.equal((await relog("GET", "_auth/me")).body, null);
+});
+
+// An app's own server (any source), with a fetch that keeps its cookie.
+async function startApp(src: string, dir = mkdtempSync(join(tmpdir(), "art-auth-"))) {
+  const r = compile([{ file: "a.art", src }]);
+  assert.deepEqual(r.diagnostics, []);
+  const { fns } = await import(`data:text/javascript,${encodeURIComponent(r.server!.fns)}`);
+  const api = await createApi(r.server!, dir, fns);
+  const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
+  servers.push(server);
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  return { base, dir, close: async () => { server.close(); await api.close(); } };
+}
+
+const RULED = `model User {
+  id: ID
+  email: Email unique
+  password: String min=8 max=100
+  name: String min=2 max=60
+  verified: Bool
+}
+api users: User login
+auth users
+server fn rename(n) {
+  if !me {
+    fail("log in", 401)
+  }
+  return db.users.update(me.id, { name: n })
+}
+`;
+
+test("password rules apply to the password as typed, never to the stored hash", async () => {
+  const { base, dir } = await startApp(RULED);
+  const ana = client(base);
+  const tokenIn = (kind: string) => /token=(\w+)/.exec(readFileSync(join(dir, "outbox.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).findLast((m) => m.text.includes(kind)).text)![1];
+  const tooLong = "x".repeat(101);
+
+  assert.match((await ana("POST", "_auth/signup", { name: "Ana", email: "ana@x.co", password: tooLong })).body.message, /invalid password: expected at most 100 characters/);
+  const a = (await ana("POST", "_auth/signup", { name: "Ana", email: "ana@x.co", password: "secreto123" })).body;
+  // The stored hash is longer than 100 characters: writes that keep it don't check it.
+  assert.equal((await ana("POST", "_auth/verify", { token: tokenIn("verify-email") })).status, 204);
+  assert.equal((await ana("PATCH", `users/${a.id}`, { name: "Anita" })).status, 200);
+  assert.equal((await ana("PUT", `users/${a.id}`, { email: "ana@x.co", name: "Ana B", verified: true })).status, 200);
+  assert.deepEqual((await ana("POST", "_fn/rename", { args: ["Ana C"] })).body.name, "Ana C");
+  // A new password is checked as typed (a change, a reset), then hashed, even one that looks like a hash.
+  assert.match((await ana("PATCH", `users/${a.id}`, { password: tooLong })).body.message, /at most 100 characters, got 101/);
+  assert.equal((await ana("PATCH", `users/${a.id}`, { password: "scrypt$ab$cd" })).status, 200);
+  assert.equal((await client(base)("POST", "_auth/login", { email: "ana@x.co", password: "scrypt$ab$cd" })).status, 200);
+  await ana("POST", "_auth/reset-request", { email: "ana@x.co" });
+  const token = tokenIn("reset-password");
+  assert.match((await ana("POST", "_auth/reset", { token, password: tooLong })).body.message, /at most 100 characters/);
+  await ana("POST", "_auth/reset-request", { email: "ana@x.co" });
+  assert.equal((await ana("POST", "_auth/reset", { token: tokenIn("reset-password"), password: "otra-clave-1" })).status, 204);
+  assert.equal((await client(base)("POST", "_auth/login", { email: "ana@x.co", password: "otra-clave-1" })).status, 200);
+});
+
+const PRIVATE = (access: string, owner: string) => `model User {
+  id: ID
+  email: Email unique
+  password: String min=8 max=100
+  name: String
+  role: String = "user"
+  owner: ${owner}
+}
+api users: User ${access}
+auth users
+server fn addStaff(email) {
+  if !me {
+    fail("log in", 401)
+  }
+  return db.users.create({ email, password: "secreto789", name: "Staff", owner: me.id })
+}
+`;
+
+test("private accounts api: each account is its own owner, so it reads and changes its own row", async () => {
+  const { base } = await startApp(PRIVATE("private", "ID"));
+  const ana = client(base), bo = client(base), staff = client(base);
+  // The first account (the admin) and the next ones; the client can't pick the owner.
+  const a = await ana("POST", "_auth/signup", { name: "Ana", email: "ana@x.co", password: "secreto123", owner: "someone-else" });
+  assert.equal(a.status, 201);
+  assert.deepEqual([a.body.role, a.body.owner], ["admin", a.body.id]);
+  assert.deepEqual((await ana("GET", `users/${a.body.id}`)).body.name, "Ana");
+  assert.deepEqual((await ana("PATCH", `users/${a.body.id}`, { name: "Anita" })).body.owner, a.body.id);
+  const b = (await bo("POST", "_auth/signup", { name: "Bo", email: "bo@x.co", password: "secreto456" })).body;
+  assert.deepEqual([b.role, b.owner], ["user", b.id]);
+  assert.deepEqual((await bo("GET", "users")).body.map((u: any) => u.name), ["Bo"]);
+  assert.equal((await bo("GET", `users/${a.body.id}`)).status, 404);
+  // An account a server fn gives an owner belongs to that owner, and still sees itself.
+  const s = (await ana("POST", "_fn/addStaff", { args: ["staff@x.co"] })).body;
+  assert.equal(s.owner, a.body.id);
+  assert.deepEqual((await ana("GET", "users")).body.map((u: any) => u.name), ["Anita", "Staff"]);
+  await staff("POST", "_auth/login", { email: "staff@x.co", password: "secreto789" });
+  assert.equal((await staff("GET", `users/${s.id}`)).status, 200);
+});
+
+test("private accounts api: an account stored without an owner (before 0.3.2) reads its row and gets one", async () => {
+  const before = await startApp(PRIVATE("login", "ID?"));
+  const c = (await client(before.base)("POST", "_auth/signup", { name: "Carla", email: "carla@x.co", password: "secreto123" })).body;
+  assert.equal(c.owner, undefined);
+  await before.close();
+  const { base } = await startApp(PRIVATE("private", "ID?"), before.dir);
+  const carla = client(base);
+  assert.equal((await carla("POST", "_auth/login", { email: "carla@x.co", password: "secreto123" })).status, 200);
+  assert.equal((await carla("GET", `users/${c.id}`)).status, 200);
+  assert.equal((await carla("PATCH", `users/${c.id}`, { name: "Carla B" })).body.owner, c.id);
+  assert.deepEqual((await carla("GET", "users")).body.map((u: any) => [u.name, u.owner]), [["Carla B", c.id]]);
 });
 
 // ---------- end to end ----------

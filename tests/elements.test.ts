@@ -129,6 +129,44 @@ test("elements behave in the DOM", async () => {
   }
 });
 
+test("a range input binds a Number, as type=number does; title= is the tooltip of any element", async () => {
+  const src = `page Home {
+  state volume = 5
+  state amount = 1
+  input volume type=range min=0 max=10 title="Volume"
+  input amount type=number
+  text \`\${volume + 1} \${amount + 1}\` id="out" title=\`\${volume} of 10\`
+  button "Mute" title="Silence" -> volume = 0
+  icon "check" title="Done"
+}
+`;
+  const r = compile([{ file: "app.art", src }]);
+  assert.deepEqual(r.diagnostics, []);
+  const dir = mkdtempSync(join(tmpdir(), "art-range-"));
+  writeFileSync(join(dir, "app.js"), r.js!);
+  copyFileSync(new URL("../runtime/runtime.js", import.meta.url), join(dir, "runtime.js"));
+  GlobalRegistrator.register({ url: "http://localhost/home" });
+  try {
+    document.body.innerHTML = '<div id="app"></div>';
+    const app = await import(pathToFileURL(join(dir, "app.js")).href);
+    app.start(document.getElementById("app"));
+    await new Promise((r) => setTimeout(r, 10));
+    const [range, number] = [...document.querySelectorAll("input")];
+    const out = document.getElementById("out")!;
+    range.value = "7";
+    range.dispatchEvent(new Event("input"));
+    number.value = "3";
+    number.dispatchEvent(new Event("input"));
+    assert.equal(out.textContent, "8 4", "a Number, not the text \"7\"");
+    assert.equal(out.getAttribute("title"), "7 of 10");
+    assert.equal(range.getAttribute("title"), "Volume");
+    assert.equal(document.querySelector("button")!.getAttribute("title"), "Silence");
+    assert.equal(document.querySelector(".a-icon")!.getAttribute("title"), "Done");
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
 test("notify: a toast that goes away, and the name can be the app's own", async () => {
   assert.deepEqual(types('page P {\n  button "x" -> notify("Saved", "success")\n}'), []);
   assert.deepEqual(types('page P {\n  fn notify(m) {\n    console.log(m)\n  }\n\n  button "x" -> notify("own")\n}'), []);

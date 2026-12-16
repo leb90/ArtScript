@@ -183,6 +183,36 @@ test("postgres: accounts, sessions, private rows and server fns answer as with S
   });
 });
 
+const ACCOUNTS = `model User {
+  id: ID
+  email: Email unique
+  password: String min=8 max=100
+  name: String
+  owner: ID
+}
+
+api users: User private
+
+auth users
+`;
+
+test("postgres: in a private accounts api each account owns itself and password rules see the typed one, as with SQLite", { skip }, async () => {
+  const seen = await same(ACCOUNTS, async ({ call, as, cookie }) => {
+    const ana = (await call("POST", "/_auth/signup", { email: "ana@x.co", password: "12345678", name: "Ana", owner: "x" })).body;
+    const anaCookie = cookie();
+    const own = (await call("GET", `/users/${ana.id}`)).status;
+    const renamed = (await call("PATCH", `/users/${ana.id}`, { name: "Anita" })).status;
+    const long = (await call("PATCH", `/users/${ana.id}`, { password: "x".repeat(101) })).status;
+    await call("POST", "/_auth/signup", { email: "bo@x.co", password: "12345678", name: "Bo" });
+    const boSees = (await call("GET", "/users")).body.map((u: any) => u.name);
+    const boReadsAna = (await call("GET", `/users/${ana.id}`)).status;
+    as(anaCookie);
+    const anaSees = (await call("GET", "/users")).body.map((u: any) => u.name);
+    return { owns: ana.owner === ana.id, own, renamed, long, boSees, boReadsAna, anaSees };
+  });
+  assert.deepEqual(seen, { owns: true, own: 200, renamed: 200, long: 400, boSees: ["Bo"], boReadsAna: 404, anaSees: ["Anita"] });
+});
+
 const CRM = `model Company {
   id: ID
   name: String

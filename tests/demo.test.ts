@@ -74,8 +74,8 @@ const servers: Server[] = [];
 after(() => servers.forEach((s) => s.close()));
 
 // One client against the real server (cookies kept by hand), one against the demo backend.
-async function clients() {
-  const r = compile([{ file: "app.art", src: SRC }]);
+async function clients(src = SRC) {
+  const r = compile([{ file: "app.art", src }]);
   assert.deepEqual(r.diagnostics, []);
   const { fns: code, ...schema } = r.server!;
   const dir = mkdtempSync(join(tmpdir(), "art-demo-"));
@@ -121,12 +121,26 @@ function normalize(v: unknown, ids = new Map<string, string>()): unknown {
   return v;
 }
 
-test("demo backend: the same answers as the server", async () => {
-  const { real, demo, storage } = await clients();
+type Client = Awaited<ReturnType<typeof clients>>["real"];
+type Step = [string, string, unknown?, string?];
+
+// Every step is sent to both; `$name` in a path or body is the id that step `name` created on each side.
+async function same(real: Client, demo: Client, steps: Step[]) {
   const idsA = new Map<string, string>(), idsB = new Map<string, string>();
   const made: Record<string, [string, string]> = {};
-  // Every step is sent to both; `$name` in a path or body is the id that step `name` created on each side.
-  const steps: [string, string, unknown?, string?][] = [
+  const fill = (v: unknown, side: 0 | 1): any => JSON.parse(JSON.stringify(v ?? null).replace(/\$(\w+)/g, (m, name) => made[name]?.[side] ?? m));
+  for (const [method, path, body, name] of steps) {
+    const sub = (side: 0 | 1) => path.replace(/\$(\w+)/g, (m, n) => made[n]?.[side] ?? m).replace(/%24(\w+)/g, (m, n) => made[n]?.[side] ?? m);
+    const a = await real(method, sub(0), body === undefined ? undefined : fill(body, 0));
+    const b = await demo(method, sub(1), body === undefined ? undefined : fill(body, 1));
+    if (name) made[name] = [(a[1] as any)?.id, (b[1] as any)?.id];
+    assert.deepEqual(normalize(b, idsB), normalize(a, idsA), `${method} ${path}`);
+  }
+}
+
+test("demo backend: the same answers as the server", async () => {
+  const { real, demo, storage } = await clients();
+  await same(real, demo, [
     ["GET", "posts"],
     ["POST", "authors", { name: "Ana" }, "ana"],
     ["POST", "authors", { name: "Ana" }], // unique → 409
@@ -175,19 +189,45 @@ test("demo backend: the same answers as the server", async () => {
     ["POST", "_auth/login", { email: "ana@x.co", password: "secret123" }],
     ["GET", "notes"],
     ["GET", "users"],
-  ];
-  const fill = (v: unknown, side: 0 | 1): any => JSON.parse(JSON.stringify(v ?? null).replace(/\$(\w+)/g, (m, name) => made[name]?.[side] ?? m));
-  for (const [method, path, body, name] of steps) {
-    const sub = (side: 0 | 1) => path.replace(/\$(\w+)/g, (m, n) => made[n]?.[side] ?? m).replace(/%24(\w+)/g, (m, n) => made[n]?.[side] ?? m);
-    const a = await real(method, sub(0), body === undefined ? undefined : fill(body, 0));
-    const b = await demo(method, sub(1), body === undefined ? undefined : fill(body, 1));
-    if (name) made[name] = [(a[1] as any)?.id, (b[1] as any)?.id];
-    assert.deepEqual(normalize(b, idsB), normalize(a, idsA), `${method} ${path}`);
-  }
+  ]);
   // The demo's data is in the visitor's storage, passwords not in plain sight.
   const stored = [...storage.values()].join("");
   assert.match(stored, /"notes":\[/);
   assert.doesNotMatch(stored, /secret123/);
+});
+
+test("demo backend: private accounts own themselves; password rules apply to the password as typed", async () => {
+  const { real, demo } = await clients(`model User {
+  id: ID
+  email: Email
+  password: String min=8 max=100
+  name: String
+  owner: ID
+}
+
+api users: User private
+
+auth users
+
+page P "/" {
+  text "x"
+}
+`);
+  await same(real, demo, [
+    ["POST", "_auth/signup", { email: "ana@x.co", password: "x".repeat(101), name: "Ana" }], // as typed: too long
+    ["POST", "_auth/signup", { email: "ana@x.co", password: "secret123", name: "Ana", owner: "someone-else" }, "u1"],
+    ["GET", "users/$u1"],
+    ["PATCH", "users/$u1", { name: "Anita" }], // the stored hash is longer than 100
+    ["PATCH", "users/$u1", { password: "y".repeat(101) }],
+    ["PATCH", "users/$u1", { password: "secret456" }],
+    ["POST", "_auth/logout"],
+    ["POST", "_auth/signup", { email: "bo@x.co", password: "secret789", name: "Bo" }, "u2"],
+    ["GET", "users"],
+    ["GET", "users/$u1"],
+    ["POST", "_auth/logout"],
+    ["POST", "_auth/login", { email: "ana@x.co", password: "secret456" }],
+    ["GET", "users"],
+  ]);
 });
 
 test("demo backend: a job that came due while the page was closed runs before the first answer", async () => {

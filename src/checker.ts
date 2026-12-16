@@ -1,6 +1,6 @@
 // Type checker: small type system, null safety and errors with fixes.
 import type { ComponentDecl, Element, Expr, Field, Loc, ModelDecl, Program, ServerFnDecl, SharedDecl, Stmt, TestDecl, TypeRef, UseDecl, ViewNode } from "./ast.ts";
-import { META_PROPS, ANIMATIONS, BREAKPOINTS, ELEMENTS, ENUM_PROPS, HOVERS, RESPONSIVE_PROPS, TAGS } from "./elements.ts";
+import { META_PROPS, ANIMATIONS, BREAKPOINTS, ELEMENTS, ENUM_PROPS, HOVERS, RESPONSIVE_PROPS, TAG_ELEMENTS, TAGS } from "./elements.ts";
 import { ICONS, iconName } from "./icons.ts";
 import { CATALOG, diag, suggest, type Diagnostic } from "./errors.ts";
 import { inspectModule, isLocal, moduleFiles, packageName, readText } from "./modules.ts";
@@ -40,6 +40,10 @@ export const GLOBALS = new Set([
   "Image", "Audio", "Path2D", "OffscreenCanvas", "ImageData", "AudioContext", "Worker", "WebSocket", "EventSource", "Notification", "speechSynthesis",
   "devicePixelRatio", "innerWidth", "innerHeight", "screen", "scrollX", "scrollY", "scrollTo", "scrollBy", "open", "addEventListener", "removeEventListener", "dispatchEvent",
   "Headers", "Request", "Response", "File", "FileReader", "DOMParser", "CustomEvent", "KeyboardEvent", "MouseEvent", "Element", "HTMLElement", "Node", "CSS",
+  // Also in Node 24, so in server fns too (`fetch(url, { signal: AbortSignal.timeout(5000) })`).
+  "AbortSignal", "Event", "EventTarget", "DOMException", "encodeURI", "decodeURI",
+  "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AggregateError", "WeakRef", "BigInt64Array", "BigUint64Array",
+  "ReadableStream", "WritableStream", "TransformStream", "TextEncoderStream", "TextDecoderStream", "CompressionStream", "DecompressionStream", "BroadcastChannel", "MessageChannel",
 ]);
 
 export function show(t: Ty): string {
@@ -808,8 +812,15 @@ class Checker {
     if (el.content) {
       if (spec.content === "bind") {
         if (!this.bindable(el.content, scope)) {
-          this.err("NOT_BINDABLE", `\`${el.tag}\` binds its value to a state`, el.content.loc, {
-            expr: printExpr(el.content), fixes: [`declare \`state x = ${spec.bind === "checked" || spec.bind === "open" ? "false" : spec.bind === "file" ? "null" : '""'}\` and use \`${el.tag} x\``],
+          // A computed is read-only here: bind a state that starts from it (and follows it).
+          const root = this.rootIdent(el.content);
+          const computed = root && scope.get(root.name)?.kind === "computed" ? printExpr(el.content) : null;
+          const x = computed ? (spec.bind === "choice" ? "picked" : spec.bind === "checked" ? "checked" : spec.bind === "open" ? "shown" : "draft") : "x";
+          this.err("NOT_BINDABLE", computed ? `\`${computed}\` is a computed: \`${el.tag}\` binds its value to a state` : `\`${el.tag}\` binds its value to a state`, el.content.loc, {
+            expr: printExpr(el.content),
+            fixes: computed
+              ? [`declare \`state ${x} = ${computed}\` (and \`effect { ${x} = ${computed} }\` to follow it when it changes), use \`${el.tag} ${x}\` and do what a change does in \`->\` or \`on:change=\``]
+              : [`declare \`state x = ${spec.bind === "checked" || spec.bind === "open" ? "false" : spec.bind === "file" ? "null" : '""'}\` and use \`${el.tag} x\``],
           });
         }
       }
@@ -852,6 +863,15 @@ class Checker {
       }
       if (p.name === "delay" || p.name === "duration") {
         if (p.value?.kind !== "Num") this.err("TYPE_MISMATCH", `'${p.name}' is a number of milliseconds`, p.loc, { expr: p.name, expected: "Number literal (ms)", actual: p.value ? "an expression" : "a flag", fixes: [`${p.name}=300`] });
+        continue;
+      }
+      // `td x tag=strong`: a cell, button or link is always its own element; its text can be another.
+      if (p.name === "tag" && !spec.props.includes("tag")) {
+        const t = p.value?.kind === "Ident" ? p.value.name : p.value?.kind === "Str" ? p.value.value : "strong";
+        const content = el.content ? printExpr(el.content) : '"..."';
+        const flag = { strong: "bold", b: "bold", small: "small" }[t];
+        const fixes = [...(flag && spec.flags.includes(flag) ? [`${el.tag} ${content} ${flag}`] : []), ...(spec.children ? [`${el.tag} { text ${content} tag=${t} }`] : [])];
+        this.err("UNKNOWN_PROP", `'${el.tag}' is always a <${spec.html}>: \`tag=\` changes the element of ${TAG_ELEMENTS.join(", ")}`, p.loc, { expr: p.name, expected: spec.props.join("|"), fixes });
         continue;
       }
       if (p.name === "tag" && spec.props.includes("tag")) {

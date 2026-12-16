@@ -57,3 +57,24 @@ test("oauth: redirect with state, callback creates the user and signs in, bad st
 
   assert.equal((await fetch(`${base}/api/_auth/oauth/github`, { redirect: "manual" })).status, 404, "not enabled");
 });
+
+test("oauth: the password it makes up skips the rules of `password`; in a private accounts api the account owns itself", async () => {
+  const provider = await listen(createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/token") return res.end(JSON.stringify({ access_token: "tok" }));
+    if (req.url === "/user") return res.end(JSON.stringify({ email: "bo@gmail.com", name: "Bo", email_verified: true }));
+    res.writeHead(404).end();
+  }));
+  Object.assign(process.env, { ART_GOOGLE_ID: "id", ART_GOOGLE_SECRET: "secret", ART_GOOGLE_AUTHORIZE: `${provider}/authorize`, ART_GOOGLE_TOKEN: `${provider}/token`, ART_GOOGLE_USER: `${provider}/user` });
+  const src = "model User {\n  id: ID\n  email: Email\n  password: String min=8 max=20\n  name: String\n  owner: ID\n}\n\napi users: User private\n\nauth users with google\n";
+  const api = await createApi(compile([{ file: "a.art", src }]).server!, mkdtempSync(join(tmpdir(), "art-oauth-")));
+  const base = await listen(createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); }));
+  const start = await fetch(`${base}/api/_auth/oauth/google`, { redirect: "manual" });
+  const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+  const back = await fetch(`${base}/api/_auth/oauth/google/callback?code=c&state=${state}`, { redirect: "manual", headers: { cookie: start.headers.get("set-cookie")!.split(";")[0] } });
+  assert.equal(back.status, 302, await back.clone().text());
+  const cookie = back.headers.getSetCookie().find((c) => c.startsWith("art_session="))!.split(";")[0];
+  const me = await (await fetch(`${base}/api/_auth/me`, { headers: { cookie } })).json();
+  assert.equal(me.owner, me.id);
+  assert.equal((await fetch(`${base}/api/users/${me.id}`, { headers: { cookie } })).status, 200);
+});
