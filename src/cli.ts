@@ -148,6 +148,9 @@ function vercelOutput(root: string, outDir: string, fnCode: string, schema: Serv
   walk("");
   mkdirSync(join(out, "static"), { recursive: true });
   writeFileSync(join(fn, "index.mjs"), fnCode);
+  // The app is an ES module in a .js file: without this, Vercel's Node loads it as CommonJS and the
+  // pages can't be rendered on the server (a project's own package.json isn't deployed).
+  writeFileSync(join(fn, "package.json"), '{ "type": "module" }\n');
   writeFileSync(join(fn, ".vc-config.json"), JSON.stringify({ runtime: "nodejs24.x", handler: "index.mjs", launcherType: "Nodejs", shouldAddHelpers: false, supportsResponseStreaming: true }, null, 2) + "\n");
   const every = Object.values(schema.jobs ?? {});
   const crons = every.length ? [{ path: "/api/_jobs", schedule: cronFor(Math.min(...every)) }] : [];

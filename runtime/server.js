@@ -166,6 +166,14 @@ async function sqliteStore(dataDir) {
 
 // Postgres through the `pg` package (installed by the app: `npm install pg`). ART_PG_SCHEMA puts
 // the tables in a schema of their own (several apps in one database).
+// pg 8 already checks the server's certificate for sslmode=require, prefer and verify-ca (as
+// verify-full), and warns on every start that pg 9 will stop doing it. Neon's and most hosts' URLs
+// say require: naming verify-full keeps today's checks and the warning out of the logs.
+function strictSsl(url) {
+  if (/[?&]uselibpqcompat=/.test(url)) return url;
+  return url.replace(/([?&]sslmode=)(require|prefer|verify-ca)(?=&|#|$)/, "$1verify-full");
+}
+
 async function postgresStore(url, schemaName) {
   let pg;
   try {
@@ -175,6 +183,7 @@ async function postgresStore(url, schemaName) {
   }
   if (schemaName && !/^\w+$/.test(schemaName)) throw new Error(`ART_PG_SCHEMA must be a plain name (letters, digits, _), not '${schemaName}'`);
   const serverless = !!process.env.VERCEL;
+  url = strictSsl(url);
   const pool = new pg.Pool({
     connectionString: url,
     // BIGINT columns (times in ms, COUNT) as numbers.
@@ -243,7 +252,7 @@ async function postgresStore(url, schemaName) {
     close: () => pool.end(),
     // A connection of its own for LISTEN (`live` data across instances); not through a pooler.
     listen: async (channel, onMessage) => {
-      const client = new pg.Client({ connectionString: process.env.DATABASE_URL_UNPOOLED ?? url });
+      const client = new pg.Client({ connectionString: process.env.DATABASE_URL_UNPOOLED ? strictSsl(process.env.DATABASE_URL_UNPOOLED) : url });
       client.on("error", (e) => console.error(`postgres (live): ${e.message}`));
       await client.connect();
       client.on("notification", (n) => onMessage(n.payload));
@@ -1156,7 +1165,7 @@ async function localFetch(api, url, init = {}, extra = {}) {
   });
 }
 
-const PRIVATE = new Set(["server.js", "server-runtime.js", "index.mjs", ".vc-config.json"]);
+const PRIVATE = new Set(["server.js", "server-runtime.js", "index.mjs", ".vc-config.json", "package.json"]);
 
 // Headers for pages and assets. ART_CSP=off disables the CSP, or replaces it with its value.
 // The page's one inline script (the saved theme, before the first paint) is allowed by its hash.

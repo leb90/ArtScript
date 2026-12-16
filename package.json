@@ -1,6 +1,6 @@
 {
   "name": "@artscript/core",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "ArtScript (Art Script): a full-stack web framework and language for AI agents. With Claude Sonnet or Opus, apps are built and changed for about half the cost of React or Next.js, with about 8 KB of JavaScript.",
   "keywords": [
     "artscript",

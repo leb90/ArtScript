@@ -2,9 +2,9 @@
 // ART_TEST_DATABASE_URL) served the way Vercel serves it: a static file when there is one, the
 // function for the rest, with VERCEL=1 and the data in Postgres.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -45,6 +45,13 @@ test("art build --vercel: static files, one function, and its config", () => {
   const vc = JSON.parse(readFileSync(join(out, "functions", "app.func", ".vc-config.json"), "utf8"));
   assert.equal(vc.runtime, "nodejs24.x");
   assert.equal(vc.handler, "index.mjs");
+  assert.equal(JSON.parse(readFileSync(join(out, "functions", "app.func", "package.json"), "utf8")).type, "module", "app.js is an ES module");
+  // Vercel's Node doesn't guess the module format: the function's folder alone, loaded that way,
+  // must read app.js as an ES module (it then fails on `document`, which the renderer provides).
+  const alone = mkdtempSync(join(tmpdir(), "art-vercel-fn-"));
+  cpSync(join(out, "functions", "app.func"), alone, { recursive: true });
+  const load = spawnSync(process.execPath, ["--no-experimental-detect-module", "--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(join(alone, "app.js")).href)})`], { encoding: "utf8" });
+  assert.doesNotMatch(load.stderr, /require\(\) ES Module|Unexpected token 'export'|Cannot use import statement/, load.stderr);
   assert.ok(existsSync(join(out, "static", "app.js")) && existsSync(join(out, "static", "app.css")));
   assert.ok(!existsSync(join(out, "static", "index.html")), "pages are rendered by the function");
   assert.ok(existsSync(join(out, "functions", "app.func", "index.html")) && existsSync(join(out, "functions", "app.func", "app.js")));
@@ -54,7 +61,10 @@ test("art build --vercel: static files, one function, and its config", () => {
 });
 
 test("art build --vercel: served as Vercel serves it, on Postgres", { skip: URL_ ? false : "set ART_TEST_DATABASE_URL" }, async () => {
-  const { out } = build();
+  const { out: built } = build();
+  // Vercel deploys the function's folder alone: no package.json of the project above it.
+  const out = mkdtempSync(join(tmpdir(), "art-vercel-out-"));
+  cpSync(built, out, { recursive: true });
   const schema = `t_${randomBytes(6).toString("hex")}`;
   schemas.push(schema);
   const env = { VERCEL: "1", DATABASE_URL: URL_!, ART_PG_SCHEMA: schema };
@@ -89,6 +99,7 @@ test("art build --vercel: served as Vercel serves it, on Postgres", { skip: URL_
   assert.match(cookie, /; Secure/, "over HTTPS the cookie is Secure");
   const admin = await fetch(`${base}/admin`, { headers: { cookie: cookie.split(";")[0] }, redirect: "manual" });
   assert.match(await admin.text(), /Secret area/);
+  assert.equal((await fetch(`${base}/package.json`)).headers.get("content-type")?.includes("json"), false, "the function's package.json isn't served");
   assert.equal((await fetch(`${base}/index.mjs`)).status, 200);
   assert.doesNotMatch(await (await fetch(`${base}/index.mjs`)).text(), /createHandler/, "the function's own code isn't served");
 });

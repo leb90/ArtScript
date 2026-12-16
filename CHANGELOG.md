@@ -2,6 +2,13 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.1 (2026-12-16)
+
+From the first deploy on Vercel itself (0.3.0 was tested against a local copy of Vercel's routing).
+
+- `art build --vercel`: the pages are rendered on the server on Vercel too. The function's folder had no `package.json`, and Vercel's Node, which doesn't guess the module format, loaded `app.js` as CommonJS: each page logged "server rendering failed" and was sent empty, to be drawn in the browser. The function now carries `{ "type": "module" }` (never served), and the test loads it on its own the way Vercel does.
+- Postgres: a `DATABASE_URL` with `sslmode=require` (Neon's, and most hosts') no longer logs pg's "SECURITY WARNING" on every start. pg 8 already checks the certificate for that mode; the server now names it `verify-full`, which keeps the same checks.
+
 ## 0.3.0 (2026-12-15)
 
 Postgres and Vercel, from an app that had to run on Vercel's free plan (no disk to keep SQLite on).
