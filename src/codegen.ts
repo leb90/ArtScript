@@ -600,7 +600,7 @@ class ComponentGen {
         n.children.push("");
         textRefs.set(t, n);
         kept.push(`$.$text(${t}, ${m[2]}`);
-      } else if ((m = /^\$\.\$(text|attr|on|bind|reveal)\((e\d+)[,)]/.exec(line)) && !/^\$\.\$text\(e\d+\.appendChild/.test(line)) {
+      } else if ((m = /^\$\.\$(text|attr|on|bind|reveal|link)\((e\d+)[,)]/.exec(line)) && !/^\$\.\$text\(e\d+\.appendChild/.test(line)) {
         const n = nodes.get(m[2]);
         if (!n) return;
         if (m[1] === "text") n.dyn = true;
@@ -744,8 +744,8 @@ class ComponentGen {
         if (word !== null) this.emit(`${v}.type = ${JSON.stringify(word)};`);
       } else if (p.name === "placeholder" && el.tag === "select") {
         this.emit(`${v}.$placeholder = ${this.expr(val, scope)};`);
-      } else if (p.name === "to") {
-        this.attr(v, "href", val, scope); // internal links navigate without reloading (see the router)
+      } else if (p.name === "to" || (el.tag === "link" && p.name === "href")) {
+        this.link(v, el, val, scope); // internal links navigate without reloading (see the router)
       } else if (p.name === "class") {
         this.attr(v, "className", val, scope, (s) => (classes ? `${JSON.stringify(classes + " ")} + ${s}` : s));
       } else this.attr(v, p.name, val, scope);
@@ -828,6 +828,15 @@ class ComponentGen {
       if (p.name === "class") this.attr(v, "className", p.value, scope, (s) => `${JSON.stringify("a-icon" + flags + " ")} + ${s}`);
       else if (p.name === "id" || p.name === "style" || p.name === "role" || /^(aria|data)-/.test(p.name)) this.attr(v, p.name, p.value, scope);
     }
+  }
+
+  // A link to a page of the app keeps its `aria-current="page"` right as pages change (`$link`);
+  // one to another site or to a section (`#plans`), or with its own `aria-current`, is a plain href.
+  link(v: string, el: Element, val: Expr, scope: Scope) {
+    const lit = literal(val);
+    const plain = (typeof lit === "string" && /^([a-z][a-z\d+.-]*:|\/\/|#)/i.test(lit)) || el.props.some((p) => p.name === "aria-current");
+    if (plain) return this.attr(v, "href", val, scope);
+    this.emit(`$.$link(${v}, ${lit !== null ? JSON.stringify(String(lit)) : `() => ${this.expr(val, scope)}`});`);
   }
 
   labelText(parent: string, val: Expr, scope: Scope) {

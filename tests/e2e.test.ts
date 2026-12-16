@@ -72,6 +72,80 @@ test("if/else and for dispose effects of removed branches", async () => {
   dispose();
 });
 
+// The bindings inside a branch subscribe after the branch's own condition, but a condition that
+// re-runs alone (here because it also reads `tab`) subscribes again, after them. The branch must
+// still go first: what's inside it never runs again with a value it was guarded from.
+test("a branch that turns false is removed before anything inside it runs again", async () => {
+  const { root } = await mountApp(`page P {
+  state sel: Any = { name: "Ana", free: false, tags: ["fw"] }
+  state tab = "info"
+  button "tab" -> tab = "stats"
+  button "close" -> sel = null
+  if sel && tab != "" {
+    text sel.name class=(sel.free ? "free" : "taken")
+    if !sel.free {
+      text "can bid"
+    }
+    for t in sel.tags {
+      text \`\${t} of \${sel.name}\`
+    }
+  }
+  if !sel || tab == "" {
+    text "closed"
+  } else if sel.free {
+    text "free agent"
+  } else {
+    text \`\${sel.name} has a club\`
+  }
+  for s in (sel && tab != "" ? [sel] : []) {
+    text \`row \${sel.name}\`
+  }
+}`);
+  const [tab, close] = all(root, "button");
+  const texts = () => all(root, "span").map((s) => s.textContent);
+  assert.deepEqual(texts(), ["Ana", "can bid", "fw of Ana", "Ana has a club", "row Ana"]);
+  tab.click();
+  close.click();
+  assert.deepEqual(texts(), ["closed"]);
+});
+
+// The card of the game: `deal` is read above the `if` first, so it subscribes to `p` before the
+// `if` does; closing the card marks `deal`'s readers (the inner condition, a child's computed)
+// before the `if` itself.
+test("a branch is removed before the computeds and conditions inside it read the new value", async () => {
+  const { root } = await mountApp(`component Offer(d: Any) {
+  computed label = \`\${d.fee} €\`
+  text label
+}
+
+page P {
+  state people = [{ id: 1, name: "Ana", free: false }]
+  state offers = [{ player: 1, fee: 10 }]
+  state sel = 1
+  computed p = people.find(x => x.id == sel) ?? null
+  computed deal = p ? offers.find(o => o.player == p.id) ?? null : null
+  text deal ? "offer" : "no offer"
+  button "close" -> sel = 0
+  button "open" -> sel = 1
+  if p {
+    text p.name
+    if !p.free && deal {
+      text \`\${deal.fee} for \${p.name}\`
+      Offer d=deal
+    }
+  }
+}`);
+  const [close, open] = all(root, "button");
+  const texts = () => all(root, "span").map((s) => s.textContent);
+  assert.deepEqual(texts(), ["offer", "Ana", "10 for Ana", "10 €"]);
+  close.click();
+  assert.deepEqual(texts(), ["no offer"]);
+  open.click();
+  assert.deepEqual(texts(), ["offer", "Ana", "10 for Ana", "10 €"]);
+  close.click();
+  assert.deepEqual(texts(), ["no offer"]);
+});
+
 test("layout props and flags become styles and classes", async () => {
   const { root } = await mountApp(`page P {
   grid cols=3 gap=2 pad=4 {

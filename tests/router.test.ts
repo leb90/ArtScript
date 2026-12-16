@@ -62,8 +62,8 @@ page NotFound "*" {
 }
 `;
 
-async function mount(url: string, base?: string) {
-  const r = compile([{ file: "app.art", src: APP }]);
+async function mount(url: string, base?: string, src = APP) {
+  const r = compile([{ file: "app.art", src }]);
   assert.deepEqual(r.diagnostics, []);
   const dir = mkdtempSync(join(tmpdir(), "art-router-"));
   writeFileSync(join(dir, "app.js"), r.js!);
@@ -218,6 +218,141 @@ test("links to the current page get aria-current", async () => {
     click("Producto 7");
     assert.equal(link("Inicio").getAttribute("aria-current"), null);
     assert.equal(link("Producto 7").getAttribute("aria-current"), "page");
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
+// The game's menu: a section's sub-menu shows only in that section, which its pages set in `mount`,
+// so its links are created after the navigation has ended.
+const SECTIONS = `state section = ""
+
+layout Main {
+  state other = "/b"
+
+  row {
+    link "Home" to="/"
+    link "Other" to=other
+    link "Site" href="https://example.com/"
+    button "move" -> other = "/a"
+  }
+  if section == "s" {
+    row {
+      link "Sub A" to="/a"
+      link "Sub B" to="/b"
+    }
+  }
+  slot
+}
+
+page Home "/" {
+  mount {
+    section = ""
+  }
+  text "home"
+}
+
+page A "/a" {
+  mount {
+    section = "s"
+  }
+  text "page a"
+}
+
+page B "/b" {
+  mount {
+    section = "s"
+  }
+  text "page b"
+}
+`;
+
+test("links that appear after a navigation, or whose `to` changes, get aria-current right", async () => {
+  const { click } = await mount("http://localhost/", undefined, SECTIONS);
+  try {
+    const current = () => [...document.querySelectorAll("a")].filter((a) => a.getAttribute("aria-current") === "page").map((a) => a.textContent);
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    await tick();
+    assert.deepEqual(current(), ["Home"], "another site's home isn't this page");
+    click("Other"); // to /b
+    await tick();
+    assert.equal(location.pathname, "/b");
+    assert.deepEqual(current(), ["Other", "Sub B"], "the sub-menu appeared after the navigation");
+    click("Sub A");
+    await tick();
+    assert.deepEqual(current(), ["Sub A"]);
+    click("move"); // Other now goes to /a, the page shown
+    assert.deepEqual(current(), ["Other", "Sub A"]);
+    click("Home");
+    await tick();
+    assert.deepEqual(current(), ["Home"]);
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
+// `mount` runs in a microtask queued as the component renders: every `if`, `for`, slot and page
+// puts its elements in the page in that same task, so they're there when it runs (and the browser
+// hasn't painted yet). A layout's `mount` runs before its page's.
+const MOUNTS = `state log: String[] = []
+
+component Probe(name: String) {
+  ref box
+
+  mount {
+    log.push(\`\${name} \${box.isConnected}\`)
+  }
+  text name ref=box
+}
+
+layout Main {
+  state ready = false
+
+  mount {
+    ready = true
+  }
+  text log.join(", ") id="log"
+  link "Other" to="/other"
+  Probe name="layout"
+  if ready {
+    slot
+  }
+}
+
+page Home "/" {
+  state on = false
+  state items: Number[] = []
+
+  button "show" -> on = true
+  button "add" -> items.push(items.length)
+  Probe name="home"
+  if on {
+    Probe name="if"
+  }
+  for i in items {
+    Probe name=\`row\${i}\`
+  }
+}
+
+page Other "/other" {
+  Probe name="other"
+}
+`;
+
+test("mount runs once the component's elements are in the page", async () => {
+  const { click } = await mount("http://localhost/", undefined, MOUNTS);
+  try {
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const log = () => document.getElementById("log")!.textContent;
+    await tick();
+    assert.equal(log(), "layout true, home true", "the page renders once the layout's mount shows its slot");
+    click("show");
+    await tick();
+    click("add");
+    await tick();
+    click("Other");
+    await tick();
+    assert.equal(log(), "layout true, home true, if true, row0 true, other true");
   } finally {
     await GlobalRegistrator.unregister();
   }
