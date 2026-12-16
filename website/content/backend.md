@@ -28,7 +28,7 @@ model Product {
 api products: Product
 ```
 
-One line serves `/api/products` with list, get, create, update and remove, validates every write against the model and stores the rows in SQLite (built into Node). The model needs an `ID` field; if `create` leaves it out, the server assigns one.
+One line serves `/api/products` with list, get, create, update and remove, validates every write against the model and stores the rows in SQLite (built into Node), or in Postgres with `DATABASE_URL`. The model needs an `ID` field; if `create` leaves it out, the server assigns one.
 
 From any component, the typed client:
 
@@ -155,7 +155,7 @@ server fn restock(id, amount) {
 }
 ```
 
-Inside: `db.<api>` (synchronous, not scoped to the user), `me` (the signed-in user or `null`), `fail(message, status)` and `await email(to, subject, text)`. A top-level `fn` or `const` that doesn't touch the page (a state, `api`, `navigate`, the DOM) works here too, so the page and the server share one price or validation function; one that does is an error that says what it reads. A `use` that only server fns mention (a Node-only package like `pg`) stays out of the browser's bundle.
+Inside: `db.<api>` (not scoped to the user; write no `await`: each call in the fn's body is awaited for you, Postgres included), `me` (the signed-in user or `null`), `fail(message, status)` and `await email(to, subject, text)`. A top-level `fn` or `const` that doesn't touch the page (a state, `api`, `navigate`, the DOM) works here too, so the page and the server share one price or validation function; one that does is an error that says what it reads. A `use` that only server fns mention (a Node-only package like `pg`) stays out of the browser's bundle.
 
 ## Jobs
 
@@ -172,4 +172,6 @@ Intervals are `s`, `m`, `h` or `d`. Jobs have `db`, `fail` and `email`.
 
 ## Where the data lives
 
-In development, in `.art/data/` inside your project (ignored by git). In production, in `dist/data/` (or `ART_DATA_DIR`): `art.db` is the SQLite database and `files/` the uploads. See [Deploying](/learn/deploy) for backups and volumes.
+In development, in `.art/data/` inside your project (ignored by git). In production, in `dist/data/` (or `ART_DATA_DIR`): `art.db` is the SQLite database and `files/` the uploads. With `DATABASE_URL` (and `npm install pg`), in Postgres instead, in development and production alike: several instances can share it, and it runs on Vercel (`art build --vercel`). See [Deploying](/learn/deploy) for backups, volumes and Postgres.
+
+A `db` call goes in the server fn's own body: `for p in db.products.list() { db.products.update(p.id, { stock: 0 }) }`. Inside a callback (`list.forEach(p => db.products.update(...))`) it wouldn't be awaited, and `db.products` passed to another function would arrive as a table whose calls nobody awaits: the checker says so (`DB_IN_CALLBACK`, `DB_VALUE`).

@@ -1,6 +1,6 @@
 {
   "name": "@artscript/core",
-  "version": "0.2.19",
+  "version": "0.3.0",
   "description": "ArtScript (Art Script): a full-stack web framework and language for AI agents. With Claude Sonnet or Opus, apps are built and changed for about half the cost of React or Next.js, with about 8 KB of JavaScript.",
   "keywords": [
     "artscript",
@@ -78,11 +78,13 @@
     "@happy-dom/global-registrator": "^20.14.5",
     "@types/babel__core": "^7.20.5",
     "@types/node": "^26.6.3",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "babel-preset-solid": "^1.9.15",
     "happy-dom": "^20.14.5",
     "js-tiktoken": "^1.0.21",
+    "pg": "^8.23.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "solid-js": "^1.9.15",
@@ -92,5 +94,13 @@
   },
   "dependencies": {
     "esbuild": "^0.28.2"
+  },
+  "peerDependencies": {
+    "pg": "^8"
+  },
+  "peerDependenciesMeta": {
+    "pg": {
+      "optional": true
+    }
   }
 }

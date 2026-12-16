@@ -82,7 +82,7 @@ test("ssr: renderRequest from a custom server whose apiFetch uses the global fet
   const { renderRequest } = await import("../runtime/ssr.js" as string);
   const { createServer } = await import("node:http");
   const schema = compile([{ file: FIXTURE, src: readFileSync(FIXTURE, "utf8") }]).server!;
-  const api = createApi(schema, mkdtempSync(join(tmpdir(), "art-ssr-own-data-")));
+  const api = await createApi(schema, mkdtempSync(join(tmpdir(), "art-ssr-own-data-")));
   const server = createServer(async (req: any, res: any) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server as unknown as Server);
   await new Promise<void>((ok) => server.listen(0, ok));

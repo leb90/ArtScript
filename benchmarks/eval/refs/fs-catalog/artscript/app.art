@@ -10,7 +10,9 @@ server fn seed() {
   if db.products.count() > 0 {
     return
   }
-  Array.from({ length: 12 }, (_, i) => i + 1).forEach(n => db.products.create({ name: `Producto ${n}`, n }))
+  for (let n = 1; n <= 12; n++) {
+    db.products.create({ name: `Producto ${n}`, n })
+  }
 }
 
 page Catalog "/" {

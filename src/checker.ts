@@ -15,7 +15,7 @@ export type Ty =
   | { k: "obj"; fields: Record<string, Ty>; strict?: boolean } // strict: unknown fields are errors (e.g. route params)
   | { k: "fn"; ret: Ty; params?: Ty[] }
   | { k: "async"; of: Ty } // result of an api call; `await` or `data` unwraps it
-  | { k: "api"; name: string; model: string; sync?: boolean } // `api.users` (client, async) or `db.users` (server, sync)
+  | { k: "api"; name: string; model: string; sync?: boolean } // `api.users` (client, async) or `db.users` (server, awaited by the compiler)
   | { k: "auth"; model: string }; // `auth`
 
 const NUM: Ty = { k: "num" }, STR: Ty = { k: "str" }, BOOL: Ty = { k: "bool" }, NULL: Ty = { k: "null" }, ANY: Ty = { k: "any" };
@@ -535,7 +535,7 @@ class Checker {
   }
 
   // ---------- server functions ----------
-  // Run on the server with `db.<api>` (sync, unscoped), `me` (the logged-in user or null) and `fail(message)`.
+  // Run on the server with `db.<api>` (unscoped; each call awaited by the compiler), `me` (the logged-in user or null) and `fail(message)`.
   serverFn(d: ServerFnDecl) {
     this.at = d.name;
     const scope = new Scope(null);
@@ -558,6 +558,7 @@ class Checker {
     const before = this.diags.length;
     this.returns = [];
     this.stmts(d.body, scope);
+    this.dbUses(d.body);
     for (const x of this.diags.slice(before)) {
       const name = x.type === "UNDEFINED_NAME" ? x.expr : undefined;
       if (!name || !why.has(name)) continue;
@@ -568,6 +569,69 @@ class Checker {
     this.returns = null;
     if (d.every) return; // a job isn't callable from the client
     this.serverFns.set(d.name, !rs.length ? { k: "void" } : rs.every((t) => show(t) === show(rs[0])) ? rs[0] : ANY);
+  }
+
+  // The tables answer with promises (Postgres answers over the network), and the compiler awaits
+  // each `db.<api>.<method>(...)` written in the server fn's own body. So a table is only called
+  // (never passed around or kept in a variable), and a call inside a callback, which can't wait,
+  // is awaited by hand.
+  dbUses(body: Stmt[]) {
+    const isDb = (e: Expr) => e.kind === "Ident" && e.name === "db";
+    const isCall = (e: Expr) => e.kind === "Call" && e.callee.kind === "Member" && e.callee.object.kind === "Member" && isDb(e.callee.object.object);
+    const expr = (e: Expr, nested: boolean, awaited = false): void => {
+      if (e.kind === "Call" && isCall(e)) {
+        if (nested && !awaited) {
+          const call = printExpr(e);
+          this.err("DB_IN_CALLBACK", `'${call}' is inside a callback, where it isn't awaited: the compiler awaits db calls only in the server fn's own body`, e.loc, {
+            expr: call,
+            expected: "a db call in the server fn's body (a `for` loop instead of map/forEach/filter), or `await` written before it",
+            fixes: [`for x in list { ... ${call} ... }`, `await Promise.all(list.map(x => await ${call}))`],
+          });
+        }
+        for (const a of e.args) expr(a, nested);
+        return;
+      }
+      if ((e.kind === "Member" && isDb(e.object)) || isDb(e)) {
+        const name = printExpr(e);
+        this.err("DB_VALUE", `'${name}' is used as a value: a table is only called (\`${e.kind === "Member" ? name : "db.<api>"}.list(...)\`), where the compiler awaits it`, e.loc, {
+          expr: name,
+          expected: "db.<api>.<method>(...)",
+          fixes: [e.kind === "Member" ? `const rows = ${name}.list({ where: ... }), then pass rows` : "call db.<api>.list(...) in the server fn and pass the rows"],
+        });
+        return;
+      }
+      const all = (es: Expr[]) => es.forEach((x) => expr(x, nested));
+      switch (e.kind) {
+        case "Unary": return expr(e.arg, nested, e.op === "await");
+        case "Arrow": return Array.isArray(e.body) ? stmts(e.body, true) : expr(e.body, true);
+        case "Call": return all([e.callee, ...e.args]);
+        case "Member": return expr(e.object, nested);
+        case "Index": return all([e.object, e.index]);
+        case "Template": return all(e.exprs);
+        case "Update": case "Spread": return expr(e.arg, nested);
+        case "Binary": return all([e.left, e.right]);
+        case "Cond": return all([e.test, e.then, e.else]);
+        case "Assign": return all([e.target, e.value]);
+        case "Array": return all(e.items);
+        case "Object": return all(e.props.flatMap((p) => ("spread" in p ? [p.spread] : "computed" in p ? [p.computed, p.value] : [p.value])));
+      }
+    };
+    const stmts = (list: Stmt[], nested: boolean): void => {
+      for (const s of list) {
+        switch (s.kind) {
+          case "ExprStmt": expr(s.expr, nested); break;
+          case "Let": expr(s.init, nested); break;
+          case "Return": if (s.value) expr(s.value, nested); break;
+          case "Throw": expr(s.value, nested); break;
+          case "If": expr(s.cond, nested); stmts(s.then, nested); if (s.else) stmts(s.else, nested); break;
+          case "Try": stmts(s.body, nested); stmts(s.handler, nested); if (s.finally) stmts(s.finally, nested); break;
+          case "While": expr(s.cond, nested); stmts(s.body, nested); break;
+          case "For": expr(s.list, nested); stmts(s.body, nested); break;
+          case "Loop": expr(s.init, nested); expr(s.cond, nested); expr(s.update, nested); stmts(s.body, nested); break;
+        }
+      }
+    };
+    stmts(body, false);
   }
 
   // ---------- tests ----------
@@ -1265,7 +1329,7 @@ class Checker {
   // Methods of `api.<name>`: the typed client generated for `api <name>: <Model>`.
   apiMethod(t: Ty & { k: "api" }, prop: string, e: Expr): Ty {
     const model: Ty = { k: "model", name: t.model };
-    // On the server (`db.<api>`) the same methods are synchronous.
+    // On the server (`db.<api>`) the compiler awaits each call: they read as the value itself.
     const res = (r: Ty): Ty => fn(t.sync ? r : { k: "async", of: r });
     const methods: Record<string, Ty> = {
       list: res(list(model)),

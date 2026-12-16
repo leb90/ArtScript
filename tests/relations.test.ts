@@ -64,7 +64,7 @@ const servers: ReturnType<typeof createServer>[] = [];
 after(() => servers.forEach((s) => s.close()));
 
 test("relations: stored as ids, read as rows, deletes blocked or cascaded", async () => {
-  const api = createApi(compile([{ file: "a.art", src: SRC }]).server!, mkdtempSync(join(tmpdir(), "art-rel-")));
+  const api = await createApi(compile([{ file: "a.art", src: SRC }]).server!, mkdtempSync(join(tmpdir(), "art-rel-")));
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, r));

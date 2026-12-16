@@ -39,7 +39,7 @@ test("uploads go to the bucket, signed, and are served through the api", async (
   await new Promise<void>((ok) => bucket.listen(0, ok));
   Object.assign(process.env, { ART_S3_BUCKET: "b", ART_S3_KEY: "KEY", ART_S3_SECRET: "SECRET", ART_S3_ENDPOINT: `http://localhost:${(bucket.address() as AddressInfo).port}` });
   try {
-    const api = createApi(compile([{ file: "a.art", src: "model P {\n  id: ID\n  photo: File\n}\n\napi ps: P\n" }]).server!, mkdtempSync(join(tmpdir(), "art-s3-")));
+    const api = await createApi(compile([{ file: "a.art", src: "model P {\n  id: ID\n  photo: File\n}\n\napi ps: P\n" }]).server!, mkdtempSync(join(tmpdir(), "art-s3-")));
     const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
     servers.push(server);
     await new Promise<void>((ok) => server.listen(0, ok));

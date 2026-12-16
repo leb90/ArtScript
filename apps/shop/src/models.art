@@ -1,4 +1,4 @@
-use "./lib/pricing.ts" { priceCart }
+use "./lib/pricing.ts" { cartIds, priceCart }
 
 // `owner` is never set, so with `private` no account can list or read the others through
 // /api/users (`login` would show every name and email to anyone signed in); auth still works.
@@ -141,7 +141,11 @@ server fn categories() {
 
 // What the cart costs right now, with the server's prices and stock.
 server fn quote(items) {
-  return priceCart(id => db.products.get(id), items)
+  let found = {}
+  for id in cartIds(items) {
+    found[id] = db.products.get(id)
+  }
+  return priceCart(id => found[id], items)
 }
 
 // Creates the order of the signed-in user: the total comes from the stored prices, the stock is
@@ -158,7 +162,11 @@ server fn placeOrder(items, name, address) {
   if shipTo.length < 8 {
     fail("Enter a complete shipping address", 400)
   }
-  let q = priceCart(id => db.products.get(id), items)
+  let found = {}
+  for id in cartIds(items) {
+    found[id] = db.products.get(id)
+  }
+  let q = priceCart(id => found[id], items)
   if q.problems.length > 0 {
     fail(q.problems[0], 409)
   }

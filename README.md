@@ -22,7 +22,7 @@ page Counter "/" {
 }
 ```
 
-Status: **0.2.19**, usable for prototypes and small or medium apps built with an AI agent; the syntax may still change before 1.0. What is measured, proven and not yet: [artscript.dev/status](https://artscript.dev/status/). In the [official js-framework-benchmark results](https://krausest.github.io/js-framework-benchmark/2026/chrome154.html) since Chrome 154: between Svelte and Vue, ahead of React ([numbers](benchmarks/js-framework-benchmark/RESULTS.md)).
+Status: **0.3.0**, usable for prototypes and small or medium apps built with an AI agent; the syntax may still change before 1.0. What is measured, proven and not yet: [artscript.dev/status](https://artscript.dev/status/). In the [official js-framework-benchmark results](https://krausest.github.io/js-framework-benchmark/2026/chrome154.html) since Chrome 154: between Svelte and Vue, ahead of React ([numbers](benchmarks/js-framework-benchmark/RESULTS.md)).
 
 Made by [Leandro Bisceglie](https://github.com/leb90). Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -98,7 +98,7 @@ server fn stats() {         // runs on the server, called as server.stats()
 
 Passwords are never returned, and the accounts api only lets each user change or delete their own account. `api products: Product admin` lets anyone read and only admins write; the first account becomes the admin and nobody can give themselves a role.
 
-Data lives in SQLite (built into Node, no dependencies), with typed queries:
+Data lives in SQLite (built into Node, no dependencies), or in Postgres with `DATABASE_URL` (`art build --vercel` deploys to Vercel), with typed queries:
 
 ```
 data products = api.products.list({ search, sort: "-price", limit: 20, offset: page * 20 })
@@ -178,7 +178,7 @@ src/
   compile.ts    full pipeline
   cli.ts        the `art` command
 runtime/runtime.js   signals + DOM helpers + api client (~2.9 KB brotli)
-runtime/server.js    api server: REST from models, validation, SQLite storage, queries, auth, roles, server fns
+runtime/server.js    api server: REST from models, validation, SQLite or Postgres storage, queries, auth, roles, server fns
 examples/            counter, todo, users (full-stack CRUD), notes (auth + private data), catalog (roles, queries), blog (routes, layout), crm (relations, uploads, live data, modal)
 benchmarks/          equivalent tasks in ArtScript / React / Svelte + measurement
 docs/SPEC.md         compact spec to give an AI (~1.1K tokens)

@@ -42,6 +42,8 @@ export const CATALOG: Record<string, { code: string; desc: string }> = {
   CSP_BLOCKS: { code: "W1054", desc: "An app with a server is served with a Content-Security-Policy that only allows its own origin for requests and stylesheets: a fetch to another site or a remote @import is blocked in the browser." },
   MODULE_COULD_BE_ART: { code: "W1052", desc: "A local .ts/.js module only holds data and functions (no DOM or canvas, no loops, no class): it could be ArtScript, which the checker verifies." },
   AUTH_REQUIRED: { code: "E1040", desc: "`login` and `private` need an `auth` declaration." },
+  DB_VALUE: { code: "E1041", desc: "In a server fn, `db.<api>` is only called (`db.<api>.list(...)`): the compiler awaits each call where it is written, so a table isn't passed around or kept in a variable." },
+  DB_IN_CALLBACK: { code: "E1042", desc: "A `db` call inside a callback (map, forEach, filter...) isn't awaited by the compiler: use a `for` loop, or write `await` before it in an async callback." },
   // View
   UNKNOWN_ELEMENT: { code: "E2001", desc: "Unknown UI element or component." },
   STATEMENT_IN_VIEW: { code: "E2005", desc: "A statement where an element goes; statements belong in an action, a fn, `mount` or `effect`." },

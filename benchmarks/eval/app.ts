@@ -137,7 +137,7 @@ async function startServer(stack: Stack, files: Files, dir: string): Promise<Run
     const r = compile(Object.entries(files).filter(([n]) => n.endsWith(".art")).map(([file, src]) => ({ file, src })));
     if (!r.server) throw new BehaviorError("la app no declara ninguna api");
     const { fns } = await import(`data:text/javascript,${encodeURIComponent(r.server.fns)}`);
-    const api = createApi(r.server, join(dir, "data"), fns);
+    const api = await createApi(r.server, join(dir, "data"), fns);
     const server: Server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
     await new Promise<void>((r) => server.listen(0, r));
     // Open connections (a live data stream) would keep close() waiting.

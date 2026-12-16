@@ -50,7 +50,7 @@ after(() => servers.forEach((s) => s.close()));
 async function start(src: string, dataDir = mkdtempSync(join(tmpdir(), "art-q-"))) {
   const schema = compile([{ file: "c", src }]).server!;
   const { fns } = await import(`data:text/javascript,${encodeURIComponent(schema.fns)}`);
-  const api = createApi(schema, dataDir, fns);
+  const api = await createApi(schema, dataDir, fns);
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, r));

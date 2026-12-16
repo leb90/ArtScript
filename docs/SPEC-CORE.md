@@ -107,7 +107,7 @@ To store the tasks on the server instead: `api tasks: Task` at the top, `data ta
   auth users
   ```
   then `auth.signup({ email, password, name })`, `auth.login(email, password)`, `auth.logout()`, `data me = auth.me()` (`User?`).
-- `server fn name(a) { ... }` runs on the server with `db.<api>` (no await), `me`, `fail("message")`; call it as `await server.name(a)` and it throws what `fail` said.
+- `server fn name(a) { ... }` runs on the server with `db.<api>` (no await; call it in the fn's body, with `for` loops, not inside `map`/`forEach`), `me`, `fail("message")`; call it as `await server.name(a)` and it throws what `fail` said.
 - Relations: `author: User` stores the id and reads the row (`post.author.name`). Files: `photo: File?` is stored as `{ url, name, type, size }`; pass the File from `file picked` to `create`/`update`, show it with `image item.photo.url`.
 
 ## Tests

@@ -1,0 +1,94 @@
+// `art build --vercel`: Vercel's Build Output API. The output is checked as files, and (with
+// ART_TEST_DATABASE_URL) served the way Vercel serves it: a static file when there is one, the
+// function for the rest, with VERCEL=1 and the data in Postgres.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { extname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { after, test } from "node:test";
+import pg from "pg";
+
+const URL_ = process.env.ART_TEST_DATABASE_URL;
+const servers: Server[] = [];
+const schemas: string[] = [];
+after(async () => {
+  servers.forEach((s) => s.close());
+  if (!URL_ || !schemas.length) return;
+  const c = new pg.Client({ connectionString: URL_ });
+  await c.connect();
+  for (const s of schemas) await c.query(`DROP SCHEMA IF EXISTS "${s}" CASCADE`);
+  await c.end();
+});
+
+// The SSR fixture as a project of its own, with the Postgres driver installed.
+function build(extra = "") {
+  const dir = mkdtempSync(join(tmpdir(), "art-vercel-"));
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "src", "app.art"), readFileSync("tests/fixtures/ssr/app.art", "utf8") + extra);
+  writeFileSync(join(dir, "package.json"), '{ "type": "module" }\n');
+  symlinkSync(resolve("node_modules"), join(dir, "node_modules"));
+  const log = execFileSync(process.execPath, [resolve("src/cli.ts"), "build", "--vercel"], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+  return { dir, out: join(dir, ".vercel", "output"), log };
+}
+
+test("art build --vercel: static files, one function, and its config", () => {
+  const { out, log } = build('\nmodel Tick {\n  id: ID\n}\n\napi ticks: Tick\n\nserver job tick every "1d" {\n  db.ticks.create({})\n}\n');
+  assert.match(log, /vercel: .*\.vercel\/output/);
+  const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
+  assert.deepEqual(config.routes, [{ handle: "filesystem" }, { src: "/(.*)", dest: "/app" }]);
+  assert.deepEqual(config.crons, [{ path: "/api/_jobs", schedule: "0 0 * * *" }]);
+  const vc = JSON.parse(readFileSync(join(out, "functions", "app.func", ".vc-config.json"), "utf8"));
+  assert.equal(vc.runtime, "nodejs24.x");
+  assert.equal(vc.handler, "index.mjs");
+  assert.ok(existsSync(join(out, "static", "app.js")) && existsSync(join(out, "static", "app.css")));
+  assert.ok(!existsSync(join(out, "static", "index.html")), "pages are rendered by the function");
+  assert.ok(existsSync(join(out, "functions", "app.func", "index.html")) && existsSync(join(out, "functions", "app.func", "app.js")));
+  const fn = readFileSync(join(out, "functions", "app.func", "index.mjs"), "utf8");
+  assert.match(fn, /export \{[^}]*as default/);
+  assert.doesNotMatch(fn, /from "pg"/, "the Postgres driver is bundled in");
+});
+
+test("art build --vercel: served as Vercel serves it, on Postgres", { skip: URL_ ? false : "set ART_TEST_DATABASE_URL" }, async () => {
+  const { out } = build();
+  const schema = `t_${randomBytes(6).toString("hex")}`;
+  schemas.push(schema);
+  const env = { VERCEL: "1", DATABASE_URL: URL_!, ART_PG_SCHEMA: schema };
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  let handler: (req: unknown, res: unknown) => Promise<void>;
+  try {
+    handler = (await import(pathToFileURL(join(out, "functions", "app.func", "index.mjs")).href)).default;
+    await (handler as any).ready;
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+  const server = createServer((req, res) => {
+    const file = join(out, "static", decodeURIComponent(new URL(req.url!, "http://x").pathname));
+    if (file.startsWith(join(out, "static") + "/") && existsSync(file) && extname(file)) return res.writeHead(200).end(readFileSync(file));
+    req.headers["x-forwarded-proto"] = "https";
+    handler(req, res);
+  });
+  servers.push(server);
+  await new Promise<void>((ok) => server.listen(0, ok));
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const json = { "content-type": "application/json" };
+
+  assert.equal((await fetch(`${base}/app.js`)).status, 200);
+  await fetch(`${base}/api/products`, { method: "POST", headers: json, body: JSON.stringify({ name: "Blue chair" }) });
+  const home = await (await fetch(`${base}/`)).text();
+  assert.match(home, /<div id="app">.*Blue chair.*<\/div><script type="application\/json" id="art-data">/s, "the page arrives rendered, with its data");
+  const anon = await fetch(`${base}/admin`, { redirect: "manual" });
+  assert.equal(anon.headers.get("location"), "/login?next=%2Fadmin");
+  const signup = await fetch(`${base}/api/_auth/signup`, { method: "POST", headers: json, body: JSON.stringify({ email: "a@x.co", password: "12345678" }) });
+  const cookie = signup.headers.get("set-cookie")!;
+  assert.match(cookie, /; Secure/, "over HTTPS the cookie is Secure");
+  const admin = await fetch(`${base}/admin`, { headers: { cookie: cookie.split(";")[0] }, redirect: "manual" });
+  assert.match(await admin.text(), /Secret area/);
+  assert.equal((await fetch(`${base}/index.mjs`)).status, 200);
+  assert.doesNotMatch(await (await fetch(`${base}/index.mjs`)).text(), /createHandler/, "the function's own code isn't served");
+});

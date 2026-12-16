@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // ArtScript CLI: `art <command>`. Short output; machine-readable with --ai.
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { analyze } from "./checker.ts";
 import { compile, parseProject, type Source } from "./compile.ts";
-import { defaultLang, htmlShell, serverEntry, type ServerSchema } from "./codegen.ts";
+import { defaultLang, htmlShell, serverEntry, vercelEntry, type ServerSchema } from "./codegen.ts";
 import { declContexts, projectMap } from "./context.ts";
 import { diag, formatAI, formatHuman, type Diagnostic } from "./errors.ts";
 import { parse } from "./parser.ts";
@@ -43,8 +44,9 @@ const HELP = `art ${PKG.version} — the ArtScript compiler
 
   art init <name> [--template t]                   create a new project
   art dev [path] [--port 3000]      dev server with live reload and dev tools (Alt+A in the page)
-  art build [path] [--out dist] [--sourcemap] [--base /sub] [--prerender [--site url]] [--demo]
-                                    build for production (prerender: HTML per route; site: sitemap.xml)
+  art build [path] [--out dist] [--sourcemap] [--base /sub] [--prerender [--site url]] [--demo] [--vercel]
+                                    build for production (prerender: HTML per route; site: sitemap.xml;
+                                    vercel: .vercel/output, the data in Postgres with DATABASE_URL)
   art check [path] [--ai]           typecheck; --ai = one JSON line per error
   art upgrade [path]                refresh the agent instructions (specs, AGENTS.md, skill, Cursor rule)
                                     after updating @artscript/core
@@ -123,6 +125,45 @@ function findArt(dir: string): string[] {
 const defaultTarget = () => (existsSync("src") && statSync("src").isDirectory() ? "src" : ".");
 const isDir = (p: string) => existsSync(p) && statSync(p).isDirectory();
 // Project root: the parent of `src/`, or the given directory.
+// `art build --vercel`: Vercel's Build Output API (version 3) in <project>/.vercel/output. The built
+// files go to Vercel's CDN as they are; one function answers the rest: the apis, the pages (rendered
+// with their data) and /api/_jobs, which Vercel Cron calls when the app has `server job`s.
+function vercelOutput(root: string, outDir: string, fnCode: string, schema: ServerSchema): string {
+  const out = join(root, ".vercel", "output");
+  rmSync(out, { recursive: true, force: true });
+  const fn = join(out, "functions", "app.func");
+  const put = (from: string, to: string) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); };
+  const walk = (rel: string) => {
+    for (const name of readdirSync(join(outDir, rel))) {
+      const r = rel ? join(rel, name) : name;
+      const from = join(outDir, r);
+      if (!rel && ["server.js", "Dockerfile", ".dockerignore"].includes(name)) continue;
+      if (!rel && name === "data" && existsSync(join(from, "art.db"))) continue; // a local run's data
+      if (statSync(from).isDirectory()) { walk(r); continue; }
+      // Pages are the function's (rendered with their data); it also needs the app to render them.
+      if (extname(name) !== ".html") put(from, join(out, "static", r));
+      if ([".html", ".js", ".mjs"].includes(extname(name))) put(from, join(fn, r));
+    }
+  };
+  walk("");
+  mkdirSync(join(out, "static"), { recursive: true });
+  writeFileSync(join(fn, "index.mjs"), fnCode);
+  writeFileSync(join(fn, ".vc-config.json"), JSON.stringify({ runtime: "nodejs24.x", handler: "index.mjs", launcherType: "Nodejs", shouldAddHelpers: false, supportsResponseStreaming: true }, null, 2) + "\n");
+  const every = Object.values(schema.jobs ?? {});
+  const crons = every.length ? [{ path: "/api/_jobs", schedule: cronFor(Math.min(...every)) }] : [];
+  writeFileSync(join(out, "config.json"), JSON.stringify({ version: 3, routes: [{ handle: "filesystem" }, { src: "/(.*)", dest: "/app" }], ...(crons.length ? { crons } : {}) }, null, 2) + "\n");
+  if (crons.length && crons[0].schedule !== "0 0 * * *") console.log(`  cron ${crons[0].schedule}: Vercel's Hobby plan runs cron jobs at most once a day`);
+  return out;
+}
+
+// The schedule of Vercel Cron for the shortest `server job` interval; each call runs the jobs due.
+function cronFor(ms: number): string {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  if (min < 60) return `*/${min} * * * *`;
+  const h = Math.round(min / 60);
+  return h < 24 ? `0 */${h} * * *` : "0 0 * * *";
+}
+
 function projectRoot(target: string): string {
   const dir = isDir(target) ? target : dirname(target);
   return basename(resolve(dir)) === "src" ? dirname(dir) : dir;
@@ -345,6 +386,8 @@ switch (cmd) {
     const sitePath = (() => { try { return new URL(String(flag("--site") ?? "")).pathname; } catch { return ""; } })();
     const base = `/${((flag("--base") as string | undefined) ?? sitePath).replace(/^\/+|\/+$/g, "")}/`.replace("//", "/");
     const demo = flags.has("--demo");
+    const vercel = flags.has("--vercel");
+    if (vercel && demo) { console.error("--vercel and --demo don't go together: --demo runs the backend in the browser"); process.exit(1); }
     // --prerender: links to the app's pages end in `/`, the address of the files it writes.
     const r = await buildFiles(target, true, flags.has("--sourcemap") ? "linked" : false, base, false, demo, flags.has("--prerender"));
     if ("diagnostics" in r) { report(r.diagnostics, false); process.exit(1); }
@@ -413,20 +456,32 @@ switch (cmd) {
       console.log("demo: the api, accounts and server fns run in the visitor's browser (their data stays there); publish this folder on any static host");
     }
     console.log(`build ok → ${relative(process.cwd(), outDir) || outDir}\n${sizes(r.files)}`);
+    if (vercel && !r.server) console.log("\nno api or server fns: publish dist/ as static files (Vercel: Output Directory dist)");
     if (r.server) {
       // One self-contained file: the server runtime and the npm packages server fns use are bundled
-      // in, so dist/ runs anywhere with Node (no node_modules).
+      // in, so dist/ runs anywhere with Node (no node_modules). The Postgres driver too, when the
+      // app has it (`npm install pg`); without it the server keeps its data in SQLite.
+      const root = resolve(projectRoot(target));
+      const hasPg = (() => { try { createRequire(join(root, "package.json")).resolve("pg"); return true; } catch { return false; } })();
+      if (vercel && !hasPg) { console.error("\nart build --vercel: on Vercel the data goes to Postgres; install its driver first: npm install pg"); process.exit(1); }
       const esbuild = await import("esbuild");
-      const entry = serverEntry(r.server).replace('"./server-runtime.js"', JSON.stringify(SERVER_RUNTIME));
-      const out = await esbuild.build({
-        stdin: { contents: entry, resolveDir: resolve(projectRoot(target)), loader: "js" },
+      const bundle = async (contents: string) => (await esbuild.build({
+        stdin: { contents, resolveDir: root, loader: "js" },
         bundle: true, format: "esm", platform: "node", target: "node24", write: false, logLevel: "silent",
+        nodePaths: [join(root, "node_modules")],
+        // pg's optional parts (a native binding, Cloudflare sockets) are never used.
+        external: ["pg-native", "pg-cloudflare", "cloudflare:sockets", ...(hasPg ? [] : ["pg"])],
         banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
-      });
-      writeFileSync(join(outDir, "server.js"), out.outputFiles[0].text);
+      })).outputFiles[0].text;
+      writeFileSync(join(outDir, "server.js"), await bundle(serverEntry(r.server).replace('"./server-runtime.js"', JSON.stringify(SERVER_RUNTIME))));
       writeFileSync(join(outDir, "Dockerfile"), DOCKERFILE);
       writeFileSync(join(outDir, ".dockerignore"), "data\n");
-      console.log(`\n  with api: node ${join(relative(process.cwd(), outDir) || outDir, "server.js")}  (data in ./data, or ART_DATA_DIR)\n  docker:   docker build -t app ${relative(process.cwd(), outDir) || outDir} && docker run -p 3000:3000 -v app-data:/data app`);
+      if (vercel) {
+        const where = vercelOutput(root, outDir, await bundle(vercelEntry(r.server).replace('"./server-runtime.js"', JSON.stringify(SERVER_RUNTIME))), r.server);
+        console.log(`\n  vercel: ${relative(process.cwd(), where) || where}  (vercel deploy --prebuilt, or a Vercel project whose build command is this one)\n          the data goes to Postgres: DATABASE_URL (a Neon database from the Vercel Marketplace sets it)`);
+      } else {
+        console.log(`\n  with api: node ${join(relative(process.cwd(), outDir) || outDir, "server.js")}  (data in ./data or ART_DATA_DIR; with DATABASE_URL, in Postgres)\n  docker:   docker build -t app ${relative(process.cwd(), outDir) || outDir} && docker run -p 3000:3000 -v app-data:/data app`);
+      }
     }
     break;
   }
@@ -598,7 +653,7 @@ switch (cmd) {
         }
         try {
           api?.stop?.(); // the previous build's jobs
-          api = r.server ? createApi(r.server, dataDir, fns, jobs) : null;
+          api = r.server ? await createApi(r.server, dataDir, fns, jobs) : null;
         } catch (e) {
           // A migration that can't run (a new required field without a default): shown like a
           // compile error, retried on the next save.
@@ -662,7 +717,8 @@ switch (cmd) {
       if (e.code === "EADDRINUSE" && port < Number(flag("--port") ?? 3000) + 20) server.listen(++port);
       else die(e.message);
     });
-    server.on("listening", () => console.log(`\n  ArtScript dev → http://localhost:${port}\n  edit ${target}/ and it reloads · Ctrl+C to quit\n`));
+    const data = process.env.DATABASE_URL ? `Postgres (DATABASE_URL${process.env.ART_PG_SCHEMA ? `, schema ${process.env.ART_PG_SCHEMA}` : ""})` : relative(process.cwd(), dataDir) || dataDir;
+    server.on("listening", () => console.log(`\n  ArtScript dev → http://localhost:${port}\n  edit ${target}/ and it reloads · Ctrl+C to quit${apiSchema ? `\n  data: ${data}` : ""}\n`));
     server.listen(port);
 
     const watchDir = isDir(target) ? target : dirname(target);

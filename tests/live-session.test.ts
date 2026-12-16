@@ -19,7 +19,7 @@ after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } }
 
 test("live: the event stream reconnects with the new session after sign-up and logout", async () => {
   const r = compile([{ file: "a.art", src: SRC }]);
-  const api = createApi(r.server!, mkdtempSync(join(tmpdir(), "art-live-session-")));
+  const api = await createApi(r.server!, mkdtempSync(join(tmpdir(), "art-live-session-")));
   const streams: string[] = []; // the cookie each /api/_events connection came with
   const server = createServer(async (req, res) => {
     if (req.url === "/api/_events") streams.push(String(req.headers.cookie ?? "").replace(/=.*/, "") || "none");

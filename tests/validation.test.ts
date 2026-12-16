@@ -39,7 +39,7 @@ const servers: ReturnType<typeof createServer>[] = [];
 after(() => servers.forEach((s) => s.close()));
 
 test("rules: the server rejects invalid rows with an explanation", async () => {
-  const api = createApi(compile([{ file: "a.art", src: SRC }]).server!, mkdtempSync(join(tmpdir(), "art-rules-")));
+  const api = await createApi(compile([{ file: "a.art", src: SRC }]).server!, mkdtempSync(join(tmpdir(), "art-rules-")));
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, r));
@@ -89,7 +89,7 @@ page Home {
 `;
   const r = compile([{ file: "a.art", src }]);
   assert.deepEqual(r.diagnostics, []);
-  const api = createApi(r.server!, mkdtempSync(join(tmpdir(), "art-data-")));
+  const api = await createApi(r.server!, mkdtempSync(join(tmpdir(), "art-data-")));
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((ok) => server.listen(0, ok));

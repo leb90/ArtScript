@@ -19,7 +19,7 @@ model Book {
 api books: Book
 ```
 
-That line gives you `/api/books` with list, get, create, update and remove, validated against the model on the server (the title must have 1 to 120 characters) and stored in SQLite. `author` is optional (`String?`), and `read` defaults to `false`, so `create` may leave it out.
+That line gives you `/api/books` with list, get, create, update and remove, validated against the model on the server (the title must have 1 to 120 characters) and stored in SQLite (or in Postgres, when `DATABASE_URL` is set). `author` is optional (`String?`), and `read` defaults to `false`, so `create` may leave it out.
 
 ## 2. A page that lists them
 
@@ -233,7 +233,7 @@ npm run build
 cd dist && node server.js
 ```
 
-`dist/server.js` is one file with the app, the api and the database (SQLite in `dist/data/`). There's a `Dockerfile` next to it; [Deploying](/learn/deploy) covers Fly.io, Railway, Render and plain servers.
+`dist/server.js` is one file with the app, the api and the database (SQLite in `dist/data/`, or Postgres with `DATABASE_URL`). There's a `Dockerfile` next to it; [Deploying](/learn/deploy) covers Fly.io, Railway, Render, Vercel (`art build --vercel`) and plain servers.
 
 ## What you used
 

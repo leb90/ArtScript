@@ -22,6 +22,7 @@ The production build: `index.html`, one minified `app.js` (the runtime and every
 - `--site https://example.com`: with `--prerender`, also `sitemap.xml` and `robots.txt`, and each page's canonical address, `og:url` and `twitter:card`. A path in it (`https://me.github.io/repo/`) is also the `--base`.
 - `--base /sub`: the app is served under that path.
 - `--sourcemap`: `app.js.map`, pointing back to the `.art` files.
+- `--vercel`: Vercel's Build Output (`.vercel/output`): the files on its CDN and one function for the api and the pages, with the data in Postgres (`DATABASE_URL`, `npm install pg`). See [Deploying](/learn/deploy).
 - `--demo`: a full-stack app as static files. The api, accounts and server fns run in the visitor's browser with the server's rules, and their data stays in that browser: a demo that costs nothing to host (any static host, no server). See [Deploying](/learn/deploy).
 
 ## Code

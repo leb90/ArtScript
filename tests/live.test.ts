@@ -25,7 +25,7 @@ test("live: syntax, and another client's write reloads the data", async () => {
   assert.deepEqual(r.diagnostics, []);
   assert.match(r.js!, /\$\.\$live\(\)/);
 
-  const api = createApi(r.server!, mkdtempSync(join(tmpdir(), "art-live-")));
+  const api = await createApi(r.server!, mkdtempSync(join(tmpdir(), "art-live-")));
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((ok) => server.listen(0, ok));

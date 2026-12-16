@@ -511,7 +511,11 @@ api drafts: Draft
 
 server job cleanup every "1d" {
   let monthAgo = Date.now() - 30 * 24 * 3600 * 1000
-  db.drafts.list().filter(d => d.updated < monthAgo).forEach(d => db.drafts.remove(d.id))
+  for d in db.drafts.list() {
+    if d.updated < monthAgo {
+      db.drafts.remove(d.id)
+    }
+  }
 }
 ```
 

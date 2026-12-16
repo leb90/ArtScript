@@ -66,7 +66,7 @@ after(() => servers.forEach((s) => s.close()));
 async function startNotes() {
   const server_ = compile([{ file: "n", src: NOTES }]).server!;
   const { fns } = await import(`data:text/javascript,${encodeURIComponent(server_.fns)}`);
-  const api = createApi(server_, mkdtempSync(join(tmpdir(), "art-auth-")), fns);
+  const api = await createApi(server_, mkdtempSync(join(tmpdir(), "art-auth-")), fns);
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, r));

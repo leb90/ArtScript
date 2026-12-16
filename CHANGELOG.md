@@ -2,8 +2,16 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
-## Unreleased
+## 0.3.0 (2026-12-15)
 
+Postgres and Vercel, from an app that had to run on Vercel's free plan (no disk to keep SQLite on).
+
+- **Postgres:** with `DATABASE_URL` (and the app's `pg` package: `npm install pg`), the data goes to Postgres instead of SQLite, in `art dev`, `dist/server.js` and on Vercel. Nothing in the code changes: each api is a table with the row as JSON, created, migrated and indexed when the server starts. Queries answer as SQLite's (a test runs the same requests on both and compares): text compares and sorts in byte order, empty values first going up. Several instances can share the database: they set up the tables one at a time, a `server job` runs once per interval among them, `live` changes reach the pages of every instance (`LISTEN`/`NOTIFY`), and uploads are kept in the database when there's no bucket. `ART_PG_SCHEMA` puts an app's tables in a schema of its own; `art test` always uses a fresh SQLite database, never the one in `DATABASE_URL`.
+- **`art build --vercel`:** Vercel's Build Output API in `.vercel/output`: the built files on its CDN, and one function (Node 24) for the api, the pages rendered with their data and the jobs, which Vercel Cron calls on the new `/api/_jobs` (it only runs the jobs that are due). The guide is in docs/DEPLOY.md.
+- **Calls to `db` are awaited** where they are written: `db.users.count() > 0` in a server fn compiles as `(await db.users.count()) > 0`, since Postgres answers over the network. Code written for 0.2 compiles as it was, except two things that were never awaited and are now errors with the fix: a `db` call inside a callback (`DB_IN_CALLBACK`, E1042), as in `old.forEach(i => db.items.remove(i.id))`: write `for i in old { db.items.remove(i.id) }`; and `db.<api>` passed around or kept in a variable (`DB_VALUE`, E1041), as in `page(db.items, ...)`: call `db.items.list(...)` where it is and pass the rows.
+- `db.<api>.get(id)` in a server fn answers `null` only for a row that doesn't exist; a failure of the database is an error, no longer `null`.
+- `search` escapes `\` as well as `%` and `_`, and on SQLite those three were searched as wildcards (the escape was never declared); now they are searched as written.
+- The server runtime (not part of the package's public api) changed shape: `createApi` is async, and `createHandler` is the whole app as one handler, which `serve` puts behind Node's server.
 - A theme saved with `setTheme` is applied before the page is first painted. It was applied when `app.js` ran, so a visitor who picked dark on a light system saw every page load light and then switch (on artscript.dev too). The built page carries a one-line script in its `<head>` for it, and the server's Content-Security-Policy allows that script by its hash, so the CSP stays strict (`docs/DEPLOY.md` gives the hash for a CSP of your own). The page also declares `<meta name="color-scheme" content="light dark">`: on a dark system the browser's blank page before the first paint is dark, not white.
 
 ## 0.2.19 (2026-11-04)

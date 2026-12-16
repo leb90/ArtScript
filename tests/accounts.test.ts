@@ -28,9 +28,9 @@ test("accounts: verification and reset links by email, one use, sessions ended o
   const r = compile([{ file: "a.art", src: SRC }]);
   const { fns } = await import(`data:text/javascript,${encodeURIComponent(r.server!.fns)}`);
   process.env.ART_ORIGIN = "app.example";
-  assert.throws(() => createApi(r.server!, dir, fns), /ART_ORIGIN must be an address like https:\/\/app\.example\.com/);
+  await assert.rejects(createApi(r.server!, dir, fns), /ART_ORIGIN must be an address like https:\/\/app\.example\.com/);
   process.env.ART_ORIGIN = "https://app.example/some/path";
-  const api = createApi(r.server!, dir, fns);
+  const api = await createApi(r.server!, dir, fns);
   delete process.env.ART_ORIGIN;
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
@@ -72,7 +72,7 @@ test("accounts: verification and reset links by email, one use, sessions ended o
 
 test("accounts: without ART_ORIGIN, links go only to a local address", async () => {
   const dir = mkdtempSync(join(tmpdir(), "art-acc-"));
-  const api = createApi(compile([{ file: "a.art", src: SRC }]).server!, dir, {});
+  const api = await createApi(compile([{ file: "a.art", src: SRC }]).server!, dir, {});
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((ok) => server.listen(0, ok));

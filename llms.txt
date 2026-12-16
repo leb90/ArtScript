@@ -1,6 +1,6 @@
 # ArtScript
 
-> A web language and framework designed so that AI models build and change full-stack web apps with fewer tokens, retries and dollars than React or Svelte. `.art` files compile to small, dependency-free JavaScript (signals, direct DOM) plus a Node server (REST apis from models, SQLite, auth).
+> A web language and framework designed so that AI models build and change full-stack web apps with fewer tokens, retries and dollars than React or Svelte. `.art` files compile to small, dependency-free JavaScript (signals, direct DOM) plus a Node server (REST apis from models, SQLite or Postgres, auth; also as a Vercel function).
 
 Use the spec before writing code; use the edit spec when changing existing code.
 

@@ -43,7 +43,7 @@ The [benchmarks](#cost-eval-results) measure this with Claude Opus, Sonnet and H
 - **UI**: forms, lists, tables, tabs, modals, media, icons, layouts with responsive props, dark mode, scoped styles.
 - **Reactivity**: `state`, `computed` and `effect` on signals, with direct DOM updates (no virtual DOM). Apps ship about 8 KB of JavaScript, runtime included.
 - **Pages**: routes with params, layouts, client-side navigation, meta tags, guards and prerendered HTML.
-- **Backend**: models, REST apis with validation, SQLite storage, queries, relations, file uploads, live updates, server functions and scheduled jobs.
+- **Backend**: models, REST apis with validation, storage in SQLite or Postgres, queries, relations, file uploads, live updates, server functions and scheduled jobs.
 - **Accounts**: sign-up and login with sessions, roles, per-user data, Google and GitHub sign-in, password reset and email verification.
 - **Tools**: a dev server with live reload, tests in a simulated browser, a formatter, a language server, an MCP server and a production build that is one Node file plus a Dockerfile.
 - **The JavaScript ecosystem**: `use` imports any npm package or your own TypeScript.

@@ -2,6 +2,11 @@
 // how many. Used by the `quote` and `placeOrder` server functions.
 type Product = { id: string; name: string; price: number; stock: number };
 
+// The ids of the products a cart asks for, once each: the server fns read them before pricing.
+export function cartIds(wanted: unknown): string[] {
+  return [...new Set((Array.isArray(wanted) ? wanted : []).map((w) => w?.id).filter((id): id is string => typeof id === "string"))];
+}
+
 export function priceCart(find: (id: string) => Product | null, wanted: unknown) {
   const lines: { productId: string; name: string; price: number; qty: number }[] = [];
   const problems: string[] = [];

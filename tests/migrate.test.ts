@@ -36,13 +36,13 @@ test("field defaults: syntax, types, and optional on create", () => {
 
 test("migrations: add with default, rename, drop; backup; required without default stops", async () => {
   const dir = mkdtempSync(join(tmpdir(), "art-migrate-"));
-  const v1 = createApi(compile([{ file: "a.art", src: V1 }]).server!, dir);
+  const v1 = await createApi(compile([{ file: "a.art", src: V1 }]).server!, dir);
   assert.equal((await call(v1, "POST", "products", { name: "Mesa", color: "red" })).status, 201);
   assert.equal(readdirSync(dir).filter((f) => f.startsWith("art-backup")).length, 0, "nothing to migrate the first time");
 
   // v2: `name` renamed to `title`, `color` removed, `stock` added with a default, `notes` optional.
   const V2 = 'model Product {\n  id: ID\n  title: String was="name"\n  stock: Number = 5\n  notes: String?\n}\n\napi products: Product\n';
-  const v2 = createApi(compile([{ file: "a.art", src: V2 }]).server!, dir);
+  const v2 = await createApi(compile([{ file: "a.art", src: V2 }]).server!, dir);
   const [row] = (await call(v2, "GET", "products")).body;
   assert.deepEqual(Object.keys(row).sort(), ["id", "stock", "title"]);
   assert.equal(row.title, "Mesa");
@@ -53,5 +53,5 @@ test("migrations: add with default, rename, drop; backup; required without defau
 
   // v3: a required field without a default can't be filled in: the server explains.
   const V3 = V2.replace("notes: String?", "sku: String");
-  assert.throws(() => createApi(compile([{ file: "a.art", src: V3 }]).server!, dir), /rows without 'sku'.*sku: String = \.\.\..*sku: String\?/);
+  await assert.rejects(createApi(compile([{ file: "a.art", src: V3 }]).server!, dir), /rows without 'sku'.*sku: String = \.\.\..*sku: String\?/);
 });

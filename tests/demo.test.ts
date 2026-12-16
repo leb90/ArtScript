@@ -81,7 +81,7 @@ async function clients() {
   const dir = mkdtempSync(join(tmpdir(), "art-demo-"));
   writeFileSync(join(dir, "fns.mjs"), code);
   const { fns } = await import(join(dir, "fns.mjs"));
-  const api = createApi(r.server!, join(dir, "data"), fns);
+  const api = await createApi(r.server!, join(dir, "data"), fns);
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   await new Promise<void>((ok) => server.listen(0, ok));
   servers.push(server);

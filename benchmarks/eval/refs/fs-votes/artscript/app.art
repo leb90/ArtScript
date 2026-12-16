@@ -13,7 +13,9 @@ server fn results() {
 }
 
 server fn reset() {
-  db.votes.list().forEach(v => db.votes.remove(v.id))
+  for v in db.votes.list() {
+    db.votes.remove(v.id)
+  }
 }
 
 page Poll "/" {

@@ -102,7 +102,7 @@ test("server: general rate limit per address, and Prometheus metrics", async () 
   const { createServer } = await import("node:http");
   process.env.ART_RATE_LIMIT = "5";
   try {
-    const api = createApi(compile([{ file: "a.art", src: SRC }]).server!, mkdtempSync(join(tmpdir(), "art-rl-")));
+    const api = await createApi(compile([{ file: "a.art", src: SRC }]).server!, mkdtempSync(join(tmpdir(), "art-rl-")));
     const server = createServer(async (req: any, res: any) => { if (!(await api(req, res))) res.writeHead(404).end(); });
     servers.push(server as unknown as Server);
     await new Promise<void>((ok) => server.listen(0, ok));

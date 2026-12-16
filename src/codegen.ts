@@ -193,6 +193,10 @@ export type ServerSchema = {
   auth: string | null;
   // Sign-in providers of `auth ... with`.
   oauth?: string[];
+  // Some page has `data ... live`: with Postgres, every instance of the app passes changes on.
+  live?: boolean;
+  // The interval of each `server job` (ms): `art build --vercel` schedules Vercel Cron with it.
+  jobs?: Record<string, number>;
   fns: string;
 };
 
@@ -225,7 +229,60 @@ export function serverSchema(program: Program): ServerSchema | null {
       if (api) (refs[d.name] ??= {})[f.name] = { api, list: f.type.list };
     }
   }
-  return { models, rules, refs, defaults, apis, auth, ...(oauth ? { oauth } : {}), fns: serverFnsModule(program, fns) };
+  const live = program.decls.some((d) => d.kind === "Component" && d.members.some((m) => m.kind === "Data" && m.live));
+  const jobs = Object.fromEntries(fns.filter((f) => f.every).map((f) => [f.name, everyMs(f.every!)]));
+  return { models, rules, refs, defaults, apis, auth, ...(oauth ? { oauth } : {}), ...(live ? { live } : {}), ...(Object.keys(jobs).length ? { jobs } : {}), fns: serverFnsModule(program, fns) };
+}
+
+// `every "30s"` / `"5m"` / `"1h"` / `"2d"` in milliseconds.
+const everyMs = (every: string) => Number(every.slice(0, -1)) * ({ s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>)[every.slice(-1)];
+
+// `db.<api>.<method>(...)`: a call to the server's tables.
+const isDbCall = (e: Expr): e is Expr & { kind: "Call" } =>
+  e.kind === "Call" && e.callee.kind === "Member" && e.callee.object.kind === "Member" && e.callee.object.object.kind === "Ident" && e.callee.object.object.name === "db";
+
+// The tables answer with promises (Postgres answers over the network): every `db` call in a server
+// fn's own body is awaited, so `db.users.count() > 0` reads as written. A callback's body is left
+// as it is: it can't wait (the checker asks for a loop there, or an `await` written by hand).
+function awaitDbExpr(e: Expr): Expr {
+  const x = awaitDbExpr;
+  switch (e.kind) {
+    case "Call": {
+      const call = { ...e, callee: x(e.callee), args: e.args.map(x) };
+      return isDbCall(e) ? { kind: "Unary", op: "await", arg: call, loc: e.loc } : call;
+    }
+    case "Unary":
+      if (e.op === "await" && isDbCall(e.arg)) return { ...e, arg: { ...e.arg, callee: x(e.arg.callee), args: e.arg.args.map(x) } };
+      return { ...e, arg: x(e.arg) };
+    case "Member": return { ...e, object: x(e.object) };
+    case "Index": return { ...e, object: x(e.object), index: x(e.index) };
+    case "Template": return { ...e, exprs: e.exprs.map(x) };
+    case "Update": case "Spread": return { ...e, arg: x(e.arg) };
+    case "Binary": return { ...e, left: x(e.left), right: x(e.right) };
+    case "Cond": return { ...e, test: x(e.test), then: x(e.then), else: x(e.else) };
+    case "Assign": return { ...e, target: x(e.target), value: x(e.value) };
+    case "Array": return { ...e, items: e.items.map(x) };
+    case "Object": return { ...e, props: e.props.map((p) => ("spread" in p ? { spread: x(p.spread) } : "computed" in p ? { computed: x(p.computed), value: x(p.value) } : { ...p, value: x(p.value) })) };
+    default: return e; // literals, names and callbacks
+  }
+}
+
+function awaitDb(list: Stmt[]): Stmt[] {
+  const x = awaitDbExpr;
+  return list.map((s): Stmt => {
+    switch (s.kind) {
+      case "ExprStmt": return { ...s, expr: x(s.expr) };
+      case "Let": return { ...s, init: x(s.init) };
+      case "Return": return { ...s, value: s.value && x(s.value) };
+      case "Throw": return { ...s, value: x(s.value) };
+      case "If": return { ...s, cond: x(s.cond), then: awaitDb(s.then), else: s.else && awaitDb(s.else) };
+      case "Try": return { ...s, body: awaitDb(s.body), handler: awaitDb(s.handler), ...(s.finally ? { finally: awaitDb(s.finally) } : {}) };
+      case "While": return { ...s, cond: x(s.cond), body: awaitDb(s.body) };
+      case "For": return { ...s, list: x(s.list), body: awaitDb(s.body) };
+      case "Loop": return { ...s, init: x(s.init), cond: x(s.cond), update: x(s.update), body: awaitDb(s.body) };
+      default: return s;
+    }
+  });
 }
 
 // Each server fn becomes `async name({ db, me, fail }, ...params)`.
@@ -271,7 +328,7 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
     g.ind = 2;
     const scope = new Scope(null);
     for (const name of ["db", "me", "fail", "email", ...f.params.flatMap(boundNames)]) scope.vars.set(name, { kind: "param" });
-    g.stmts(f.body, scope);
+    g.stmts(awaitDb(f.body), scope);
     return { g, scope };
   };
   const jobs = fns.filter((f) => f.every);
@@ -280,19 +337,24 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
     g.ind = 2;
     const scope = new Scope(null);
     for (const name of ["db", "me", "fail", "email", ...f.params.flatMap(boundNames)]) scope.vars.set(name, { kind: "param" });
-    g.stmts(f.body, scope);
+    g.stmts(awaitDb(f.body), scope);
     out.push(`  async ${f.name}({ db, me, fail, email }${f.params.map((p, i) => `, ${p}${f.defaults?.[i] ? ` = ${g.expr(f.defaults[i]!, scope)}` : ""}`).join("")}) {`, ...g.lines, "  },");
   }
   out.push("};");
   // Scheduled jobs: { name: { every: ms, run } }.
-  const ms = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>;
   out.push("export const jobs = {");
   for (const f of jobs) {
     const { g } = body(f);
-    out.push(`  ${f.name}: { every: ${Number(f.every!.slice(0, -1)) * ms[f.every!.slice(-1)]}, async run({ db, fail, email }) {`, ...g.lines, "  } },");
+    out.push(`  ${f.name}: { every: ${everyMs(f.every!)}, async run({ db, fail, email }) {`, ...g.lines, "  } },");
   }
   out.push("};");
   return out.join("\n");
+}
+
+// The Vercel function of `art build --vercel`: the whole app (apis, pages, jobs) as one handler.
+export function vercelEntry(schema: ServerSchema): string {
+  const { fns, ...rest } = schema;
+  return `import { createHandler } from "./server-runtime.js";\n\n${fns}\n\nexport default createHandler(${JSON.stringify(rest)}, fns, new URL(".", import.meta.url), jobs);\n`;
 }
 
 export function serverEntry(schema: ServerSchema): string {

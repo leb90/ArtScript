@@ -23,7 +23,7 @@ async function start(src: string, load?: (mod: string) => Promise<{ fns: object;
   assert.deepEqual(r.diagnostics, []);
   const dir = mkdtempSync(join(tmpdir(), "art-srv-"));
   const mod = load ? await load(r.server!.fns) : { fns: {}, jobs: {} };
-  const api = createApi(r.server!, dir, mod.fns, mod.jobs);
+  const api = await createApi(r.server!, dir, mod.fns, mod.jobs);
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((ok) => server.listen(0, ok));
@@ -31,7 +31,7 @@ async function start(src: string, load?: (mod: string) => Promise<{ fns: object;
 }
 
 test("server job: syntax, checks, and it runs on its interval", async () => {
-  const src = 'model Item {\n  id: ID\n  done: Bool\n}\n\napi items: Item\n\nserver job cleanup every "1s" {\n  let old = db.items.list({ where: { done: true } })\n  old.forEach(i => db.items.remove(i.id))\n}\n';
+  const src = 'model Item {\n  id: ID\n  done: Bool\n}\n\napi items: Item\n\nserver job cleanup every "1s" {\n  for i in db.items.list({ where: { done: true } }) {\n    db.items.remove(i.id)\n  }\n}\n';
   assert.equal(printProgram(parse(src, "t")), src);
   assert.deepEqual(types(src), []);
   assert.deepEqual(types(src.replace('"1s"', '"soon"')), ["TYPE_MISMATCH"]);

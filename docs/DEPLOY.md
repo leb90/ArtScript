@@ -5,6 +5,8 @@
 - `index.html`, `app.js` (and `app.css`, prerendered pages, `app.js.map` when asked): the app.
 - With apis: `server.js`, one self-contained file that serves the app and its api (no `node_modules`), and a `Dockerfile`.
 
+The data is kept in SQLite (a file next to the server) unless `DATABASE_URL` points to Postgres: then any number of instances share it, and the app can run on serverless hosts. `art build --vercel` builds for Vercel.
+
 The guides below follow from that layout. Docker and plain Node are exercised by the project's tests; the platform-specific steps haven't been run on each platform yet: check their docs if something differs.
 
 ## Apps without apis: any static host
@@ -12,7 +14,7 @@ The guides below follow from that layout. Docker and plain Node are exercised by
 Upload `dist/`. Routes are client-side, so unknown paths must serve the app:
 
 - **Netlify**: a `public/_redirects` file with `/* /index.html 200` (files in `public/` are copied to `dist/`).
-- **Vercel**: `vercel.json` with `{ "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }] }`.
+- **Vercel**: `vercel.json` with `{ "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }] }` (an app with apis: `art build --vercel`, below).
 - **Cloudflare Pages**, **GitHub Pages**: copy `index.html` to `404.html` (or use `--prerender` for the routes without params).
 
 With `--prerender`, routes without params are real HTML files; serve `_app.html` (an empty shell) for the rest when the host allows choosing the fallback.
@@ -36,7 +38,7 @@ art build
 cd dist && PORT=3000 node server.js
 ```
 
-Data lives in `dist/data/` (SQLite `art.db`, uploads in `files/`), or in `ART_DATA_DIR`. Keep that directory on persistent storage and back it up (copy `art.db` while the server is stopped, or `sqlite3 art.db ".backup backup.db"` while it runs). Every schema change makes an automatic `art-backup-*.db` before migrating.
+Data lives in `dist/data/` (SQLite `art.db`, uploads in `files/`), or in `ART_DATA_DIR`; with `DATABASE_URL`, in Postgres (see below). Keep that directory on persistent storage and back it up (copy `art.db` while the server is stopped, or `sqlite3 art.db ".backup backup.db"` while it runs). Every schema change makes an automatic `art-backup-*.db` before migrating.
 
 Run it under a supervisor (systemd, pm2) so it restarts:
 
@@ -77,11 +79,41 @@ and in `fly.toml`:
   internal_port = 3000
 ```
 
-then `fly deploy`. Use a single machine: SQLite, rate limits and live streams are per process.
+then `fly deploy`. With SQLite, use a single machine: the database is a file on its volume. With `DATABASE_URL` (Postgres), any number, and no volume.
 
 ## Railway and Render
 
-Deploy `dist/` with its Dockerfile, add a persistent volume mounted at `/data`, and set `PORT` if the platform requires a specific one. One instance (see above).
+Deploy `dist/` with its Dockerfile, add a persistent volume mounted at `/data`, and set `PORT` if the platform requires a specific one. One instance (see above), or several with `DATABASE_URL`.
+
+## Postgres: `DATABASE_URL`
+
+```
+npm install pg
+DATABASE_URL=postgres://user:password@host/db node dist/server.js
+```
+
+With `DATABASE_URL` set, the data goes to Postgres instead of SQLite: `art dev`, `dist/server.js` and the Vercel function alike (`art test` always uses a fresh SQLite database, never yours). The app needs the `pg` package, which `art build` bundles into `server.js`. The code doesn't change: each api is a table with the row as JSON, the server creates and migrates the tables when it starts, as with SQLite, and every field is indexed.
+
+What a shared database adds: several instances of the app can run at once (they set up the tables one at a time); a `server job` runs once per interval among all of them; `live` data reaches the pages connected to any of them (Postgres `LISTEN`/`NOTIFY`, on a connection of its own: `DATABASE_URL_UNPOOLED` when the URL goes through a pooler, as Neon's does); and uploads are kept in the database when there's no bucket (`ART_S3_BUCKET`).
+
+The answers are those of SQLite: text compares and sorts in byte order (`"Z"` before `"a"`), empty values first going up. Two differences: `search` ignores case in every language (SQLite: only A to Z), and there's no automatic copy before a migration: use your host's backups. `ART_PG_SCHEMA=name` puts the tables in a schema of their own, so several apps can share one database.
+
+## Vercel: `art build --vercel`
+
+```
+npm install pg
+npx art build --vercel
+```
+
+writes Vercel's Build Output in `.vercel/output`: the built files go to Vercel's CDN, and one function answers the rest (the api, the pages rendered with their data, the jobs). On Vercel the data goes to Postgres:
+
+1. Create the project from the repository (framework preset "Other"). Build command `npx art build --vercel`; Node.js 24.
+2. Add a Postgres database: Storage → Neon (free plan available) sets `DATABASE_URL` and `DATABASE_URL_UNPOOLED` for the project.
+3. Set `ART_ORIGIN` to the app's address when it sends emails or signs in with Google/GitHub.
+
+Or from your machine: `vercel link`, `vercel env pull`, then `npx art build --vercel && vercel deploy --prebuilt`.
+
+What changes on a serverless host: request bodies are limited to 4.5 MB (larger uploads need a bucket), rate limits count per instance, a `live` stream lasts as long as the function may run and then reconnects, and jobs run when Vercel Cron calls `/api/_jobs` (the build schedules it from the shortest `every`; it only runs the jobs that are due, so an early call is harmless; with `CRON_SECRET` set it needs that secret). Vercel's Hobby plan runs cron jobs once a day at most and is for non-commercial use.
 
 ## Behind a proxy (HTTPS)
 
@@ -99,6 +131,11 @@ app.example.com {
 |---|---|
 | `PORT` | Port to listen on (3000). |
 | `ART_DATA_DIR` | Data directory (database, uploads, outbox). |
+| `DATABASE_URL` | Postgres instead of SQLite (needs `npm install pg`). |
+| `DATABASE_URL_UNPOOLED` | A direct connection for `live` data, when `DATABASE_URL` goes through a pooler. |
+| `ART_PG_SCHEMA` | The Postgres schema of the app's tables (default: the database's `public`). |
+| `ART_PG_POOL` | Postgres connections per instance (10; 3 on Vercel). |
+| `CRON_SECRET` | Asked by `/api/_jobs` when set (Vercel Cron sends it). |
 | `ART_LOG=json` | One JSON log line per request. |
 | `ART_SSR=off` | Don't render pages on the server (they're rendered per request by default, with their data). |
 | `ART_CSP` | Replaces the Content-Security-Policy, or `off`. The default lets the page request and load styles only from its own origin: a `fetch` to another site or a remote `@import` (Google Fonts) is blocked, and `art check` warns about both (`CSP_BLOCKS`). Call other sites from a `server fn`, and serve fonts from `public/`. The page's one inline script, which applies a theme saved with `setTheme` before the first paint, is allowed by its hash: a CSP of your own keeps `script-src 'self' 'sha256-nlwWVYbbfscvkJADzpUJUCCDB/RtCBuSXGSEsxXRjSU='`, or the saved theme waits for `app.js` (the page shows the system's theme for a moment). |
@@ -113,4 +150,5 @@ app.example.com {
 ## Monitoring
 
 - `GET /api/_health` → `{"ok":true}`.
+- `GET /api/_jobs`: runs the `server job`s that are due and answers `{"ran":[...]}` (for a scheduler such as Vercel Cron).
 - `GET /api/_metrics`: Prometheus text (requests by method and status, total time, open live streams).

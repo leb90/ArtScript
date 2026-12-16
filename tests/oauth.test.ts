@@ -34,7 +34,7 @@ test("oauth: redirect with state, callback creates the user and signs in, bad st
     res.writeHead(404).end();
   }));
   Object.assign(process.env, { ART_GOOGLE_ID: "id", ART_GOOGLE_SECRET: "secret", ART_GOOGLE_AUTHORIZE: `${provider}/authorize`, ART_GOOGLE_TOKEN: `${provider}/token`, ART_GOOGLE_USER: `${provider}/user` });
-  const api = createApi(compile([{ file: "a.art", src: SRC }]).server!, mkdtempSync(join(tmpdir(), "art-oauth-")));
+  const api = await createApi(compile([{ file: "a.art", src: SRC }]).server!, mkdtempSync(join(tmpdir(), "art-oauth-")));
   const base = await listen(createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); }));
 
   const start = await fetch(`${base}/api/_auth/oauth/google`, { redirect: "manual" });

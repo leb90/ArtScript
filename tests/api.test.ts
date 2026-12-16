@@ -78,7 +78,7 @@ after(() => servers.forEach((s) => s.close()));
 
 async function startApi(dataDir = mkdtempSync(join(tmpdir(), "art-data-"))) {
   const schema = compile([{ file: "u", src: readFileSync("examples/users/app.art", "utf8") }]).server!;
-  const api = createApi(schema, dataDir);
+  const api = await createApi(schema, dataDir);
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, r));
