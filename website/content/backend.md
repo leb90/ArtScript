@@ -175,3 +175,25 @@ Intervals are `s`, `m`, `h` or `d`. Jobs have `db`, `fail` and `email`.
 In development, in `.art/data/` inside your project (ignored by git). In production, in `dist/data/` (or `ART_DATA_DIR`): `art.db` is the SQLite database and `files/` the uploads. With `DATABASE_URL` (and `npm install pg`), in Postgres instead, in development and production alike: several instances can share it, and it runs on Vercel (`art build --vercel`). See [Deploying](/learn/deploy) for backups, volumes and Postgres.
 
 A `db` call goes in the server fn's own body: `for p in db.products.list() { db.products.update(p.id, { stock: 0 }) }`. Inside a callback (`list.forEach(p => db.products.update(...))`) it wouldn't be awaited, and `db.products` passed to another function would arrive as a table whose calls nobody awaits: the checker says so (`DB_IN_CALLBACK`, `DB_VALUE`).
+
+When several server fns write the same thing (a balance, a stock movement), put it in a top-level `fn` that uses `db`: it's a server helper. Server fns and jobs call it as a plain fn, with the same `db`, `me`, `fail` and `email`, and its calls are awaited for you:
+
+```art
+fn move(id, amount) {
+  let p = db.products.get(id)
+  if !p {
+    fail("No such product", 404)
+  }
+  db.products.update(id, { stock: p.stock + amount })
+}
+
+server fn sell(id) {
+  move(id, -1)
+}
+
+server fn restock(id, amount) {
+  move(id, amount)
+}
+```
+
+A page can't call a helper (`SERVER_ONLY`): it calls a server fn that does.

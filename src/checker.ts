@@ -1,5 +1,5 @@
 // Type checker: small type system, null safety and errors with fixes.
-import type { ComponentDecl, Element, Expr, Field, Loc, ModelDecl, Program, ServerFnDecl, SharedDecl, Stmt, TestDecl, TypeRef, UseDecl, ViewNode } from "./ast.ts";
+import type { ComponentDecl, Element, Expr, FnDecl, Field, Loc, Member, ModelDecl, Program, ServerFnDecl, SharedDecl, Stmt, TestDecl, TypeRef, UseDecl, ViewNode } from "./ast.ts";
 import { META_PROPS, ANIMATIONS, BREAKPOINTS, ELEMENTS, ENUM_PROPS, HOVERS, RESPONSIVE_PROPS, TAG_ELEMENTS, TAGS } from "./elements.ts";
 import { ICONS, iconName } from "./icons.ts";
 import { CATALOG, diag, suggest, type Diagnostic } from "./errors.ts";
@@ -136,20 +136,36 @@ function walkNodes(x: unknown, fn: (n: any) => void) {
   }
 }
 
+// Names a top-level fn binds itself (its params, `let`s, loop variables, callback params): a use of
+// one of those is the local, not the top-level member of the same name.
+function boundIn(m: Member): Set<string> {
+  const out = new Set<string>(m.kind === "Fn" ? m.params.flatMap(boundNames) : []);
+  walkNodes(m, (n) => {
+    if (n.kind === "Let" || n.kind === "Loop") for (const b of boundNames(n.name)) out.add(b);
+    else if (n.kind === "For") { for (const b of boundNames(n.item)) out.add(b); if (n.index) out.add(n.index); }
+    else if (n.kind === "Try" && n.param) out.add(n.param);
+    else if (n.kind === "Arrow") for (const p of n.params) for (const b of boundNames(p)) out.add(b);
+  });
+  return out;
+}
+
 // Top-level `fn`s and `const`s that server fns can use too: those that don't touch the page (a state,
 // the api client, navigation, the DOM), directly or through another top-level member. `why` says
-// what keeps each of the others on the client.
+// what keeps each of the others on the client. `serverOnly`: the fns that use `db` (directly or
+// through another one), server helpers that only server fns and jobs call.
 const CLIENT_ONLY = new Set(["navigate", "notify", "setTheme", "theme", "api", "auth", "server", "document", "window", "localStorage", "sessionStorage", "location", "history", "alert", "confirm", "prompt", "navigator", "requestAnimationFrame", "matchMedia"]);
-export function serverShared(program: Program): { safe: Map<string, SharedDecl>; why: Map<string, string>; uses: Map<string, Set<string>> } {
+export function serverShared(program: Program): { safe: Map<string, SharedDecl>; why: Map<string, string>; uses: Map<string, Set<string>>; serverOnly: Set<string> } {
   const shared = program.decls.filter((d): d is SharedDecl => d.kind === "Shared");
   const kindOf = new Map(shared.map((d) => [d.name, d.member.kind]));
   const uses = new Map(shared.map((d) => {
     const names = new Set<string>();
     walkNodes(d.member, (n) => { if (n.kind === "Ident") names.add(n.name); });
+    for (const b of boundIn(d.member)) names.delete(b);
     return [d.name, names] as const;
   }));
   const why = new Map<string, string>();
   for (const d of shared) if (d.member.kind !== "Fn" && d.member.kind !== "Computed") why.set(d.name, "is a state");
+  for (const d of shared) if (d.member.kind === "Computed" && uses.get(d.name)!.has("db")) why.set(d.name, "uses 'db', which only a fn (called from a server fn) can use");
   const safe = new Set(shared.filter((d) => !why.has(d.name)).map((d) => d.name));
   for (let changed = true; changed; ) {
     changed = false;
@@ -164,7 +180,15 @@ export function serverShared(program: Program): { safe: Map<string, SharedDecl>;
       }
     }
   }
-  return { safe: new Map(shared.filter((d) => safe.has(d.name)).map((d) => [d.name, d])), why, uses };
+  const serverOnly = new Set(shared.filter((d) => d.member.kind === "Fn" && uses.get(d.name)!.has("db")).map((d) => d.name));
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const d of shared) {
+      if (d.member.kind !== "Fn" || serverOnly.has(d.name)) continue;
+      if ([...uses.get(d.name)!].some((u) => serverOnly.has(u))) { serverOnly.add(d.name); changed = true; }
+    }
+  }
+  return { safe: new Map(shared.filter((d) => safe.has(d.name)).map((d) => [d.name, d])), why, uses, serverOnly };
 }
 
 // Props a component assigns (`items = items.filter(...)`), directly or by passing them on to a
@@ -364,7 +388,10 @@ class Checker {
     this.twoWay = twoWayProps(this.program);
     // Shared members (top-level `state`, `computed`, `fn`) are checked as one component's would be;
     // every component then sees them.
-    const shared = this.program.decls.filter((d) => d.kind === "Shared");
+    // Server helpers (top-level fns that use `db`) are checked as server code, and stay out of the
+    // page's scope: a page that calls one is told to go through a server fn.
+    const { serverOnly } = serverShared(this.program);
+    const shared = this.program.decls.filter((d): d is SharedDecl => d.kind === "Shared" && !serverOnly.has(d.name));
     if (shared.length) {
       const host: ComponentDecl = { kind: "Component", page: false, name: "(shared)", path: null, params: [], members: shared.map((d) => d.member), view: [], loc: shared[0].loc };
       this.component(host);
@@ -372,8 +399,17 @@ class Checker {
       for (const [name, sym] of this.symbols.get(host.name) ?? []) if (names.has(name)) this.shared.vars.set(name, sym);
       this.symbols.delete(host.name);
     }
+    for (const d of this.program.decls) if (d.kind === "Shared" && serverOnly.has(d.name)) this.serverHelper(d.member as FnDecl);
     for (const d of this.program.decls) if (d.kind === "Component") this.component(d);
     for (const d of this.program.decls) if (d.kind === "Test") this.test(d);
+    for (const x of this.diags) {
+      if (x.type !== "UNDEFINED_NAME" || !x.expr || !serverOnly.has(x.expr)) continue;
+      Object.assign(x, diag("SERVER_ONLY", `'${x.expr}' uses 'db': it runs only on the server, where server fns call it`, x.loc, {
+        at: x.at,
+        expr: x.expr,
+        fixes: [`server fn ${x.expr}Now(...) { return ${x.expr}(...) }, and here server.${x.expr}Now(...)`],
+      }));
+    }
     return this.diags;
   }
 
@@ -540,14 +576,20 @@ class Checker {
 
   // ---------- server functions ----------
   // Run on the server with `db.<api>` (unscoped; each call awaited by the compiler), `me` (the logged-in user or null) and `fail(message)`.
-  serverFn(d: ServerFnDecl) {
+  // A server helper: a top-level fn that uses `db`. Checked like a server fn's body (same `db`, `me`,
+  // `fail`, `email`), but it isn't an endpoint: only server fns, jobs and other helpers call it.
+  serverHelper(f: FnDecl) {
+    this.serverFn({ kind: "ServerFn", name: f.name, params: f.params, defaults: f.defaults, body: f.body, loc: f.loc } as ServerFnDecl, true);
+  }
+
+  serverFn(d: ServerFnDecl, helper = false) {
     this.at = d.name;
     const scope = new Scope(null);
     this.withImports(scope);
     const fields: Record<string, Ty> = {};
     for (const [name, model] of this.apis) fields[name] = { k: "api", name, model, sync: true };
     scope.vars.set("db", { kind: "global", ty: { k: "obj", fields } });
-    if (this.authModel && !d.every) scope.vars.set("me", { kind: "let", ty: opt({ k: "model", name: this.authModel }) });
+    if (this.authModel && !d.every) scope.vars.set("me", { kind: "let", ty: helper ? ANY : opt({ k: "model", name: this.authModel }) });
     if (d.every !== undefined && !/^\d+(s|m|h|d)$/.test(d.every)) {
       this.err("TYPE_MISMATCH", `invalid interval "${d.every}"`, d.loc, { expr: d.every, expected: '"30s", "5m", "1h" or "1d"' });
     }
@@ -557,12 +599,12 @@ class Checker {
     for (const g of ["process", "Buffer"]) scope.vars.set(g, { kind: "global", ty: ANY });
     for (const p of d.params.flatMap(boundNames)) scope.vars.set(p, { kind: "param", ty: ANY });
     // Top-level fns and consts that don't touch the page run here too (copied into the server module).
-    const { safe, why } = serverShared(this.program);
+    const { safe, why, serverOnly } = serverShared(this.program);
     for (const [name, s] of safe) if (!scope.vars.has(name)) scope.vars.set(name, s.member.kind === "Fn" ? { kind: "fn", ty: fn(ANY) } : { kind: "let", ty: ANY });
     const before = this.diags.length;
     this.returns = [];
     this.stmts(d.body, scope);
-    this.dbUses(d.body);
+    this.dbUses(d.body, serverOnly);
     for (const x of this.diags.slice(before)) {
       const name = x.type === "UNDEFINED_NAME" ? x.expr : undefined;
       if (!name || !why.has(name)) continue;
@@ -571,7 +613,7 @@ class Checker {
     }
     const rs = this.returns.filter((t) => t.k !== "void");
     this.returns = null;
-    if (d.every) return; // a job isn't callable from the client
+    if (d.every || helper) return; // a job or a helper isn't callable from the client
     this.serverFns.set(d.name, !rs.length ? { k: "void" } : rs.every((t) => show(t) === show(rs[0])) ? rs[0] : ANY);
   }
 
@@ -579,14 +621,15 @@ class Checker {
   // each `db.<api>.<method>(...)` written in the server fn's own body. So a table is only called
   // (never passed around or kept in a variable), and a call inside a callback, which can't wait,
   // is awaited by hand.
-  dbUses(body: Stmt[]) {
+  dbUses(body: Stmt[], helpers: Set<string> = new Set()) {
     const isDb = (e: Expr) => e.kind === "Ident" && e.name === "db";
-    const isCall = (e: Expr) => e.kind === "Call" && e.callee.kind === "Member" && e.callee.object.kind === "Member" && isDb(e.callee.object.object);
+    // a db call, or a call to a server helper (awaited the same way)
+    const isCall = (e: Expr) => e.kind === "Call" && ((e.callee.kind === "Member" && e.callee.object.kind === "Member" && isDb(e.callee.object.object)) || (e.callee.kind === "Ident" && helpers.has(e.callee.name)));
     const expr = (e: Expr, nested: boolean, awaited = false): void => {
       if (e.kind === "Call" && isCall(e)) {
         if (nested && !awaited) {
           const call = printExpr(e);
-          this.err("DB_IN_CALLBACK", `'${call}' is inside a callback, where it isn't awaited: the compiler awaits db calls only in the server fn's own body`, e.loc, {
+          this.err("DB_IN_CALLBACK", `'${call}' is inside a callback, where it isn't awaited: the compiler awaits db calls (and server helper calls) only in the server fn's own body`, e.loc, {
             expr: call,
             expected: "a db call in the server fn's body (a `for` loop instead of map/forEach/filter), or `await` written before it",
             fixes: [`for x in list { ... ${call} ... }`, `await Promise.all(list.map(x => await ${call}))`],

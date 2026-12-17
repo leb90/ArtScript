@@ -43,6 +43,7 @@ export const CATALOG: Record<string, { code: string; desc: string }> = {
   MODULE_COULD_BE_ART: { code: "W1052", desc: "A local .ts/.js module only holds data and functions (no DOM or canvas, no loops, no class): it could be ArtScript, which the checker verifies." },
   AUTH_REQUIRED: { code: "E1040", desc: "`login` and `private` need an `auth` declaration." },
   DB_VALUE: { code: "E1041", desc: "In a server fn, `db.<api>` is only called (`db.<api>.list(...)`): the compiler awaits each call where it is written, so a table isn't passed around or kept in a variable." },
+  SERVER_ONLY: { code: "E1043", desc: "A top-level `fn` that uses `db` (directly or through another fn) is a server helper: only server fns and jobs call it. A page or component calls a server fn that calls it." },
   DB_IN_CALLBACK: { code: "E1042", desc: "A `db` call inside a callback (map, forEach, filter...) isn't awaited by the compiler: use a `for` loop, or write `await` before it in an async callback." },
   // View
   UNKNOWN_ELEMENT: { code: "E2001", desc: "Unknown UI element or component." },

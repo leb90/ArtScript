@@ -57,7 +57,8 @@ test("server: CSRF, body size, login rate limit, health, headers", async () => {
   // The page's one inline script (the saved theme, applied before the first paint) is allowed by its hash.
   const inline = /<script>(.*?)<\/script>/.exec(await page.text())![1];
   const hash = createHash("sha256").update(inline).digest("base64");
-  assert.ok(page.headers.get("content-security-policy")!.includes(`script-src 'self' 'sha256-${hash}';`), page.headers.get("content-security-policy")!);
+  assert.ok(page.headers.get("content-security-policy")!.includes(`script-src 'self' 'sha256-${hash}' 'wasm-unsafe-eval';`), page.headers.get("content-security-policy")!);
+  assert.doesNotMatch(page.headers.get("content-security-policy")!, /'unsafe-eval'/, "WebAssembly yes, eval no");
   assert.equal(page.headers.get("strict-transport-security"), null);
   const behindHttps = await fetch(`${base}/`, { headers: { "x-forwarded-proto": "https" } });
   assert.match(behindHttps.headers.get("strict-transport-security")!, /max-age=/);

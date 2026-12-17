@@ -1187,8 +1187,9 @@ const PRIVATE = new Set(["server.js", "server-runtime.js", "index.mjs", ".vc-con
 
 // Headers for pages and assets. ART_CSP=off disables the CSP, or replaces it with its value.
 // The page's one inline script (the saved theme, before the first paint) is allowed by its hash.
+// 'wasm-unsafe-eval' lets the page compile WebAssembly (a barcode or PDF library, say), still no eval.
 const THEME_HASH = `'sha256-${createHash("sha256").update(THEME_JS).digest("base64")}'`;
-const CSP = `default-src 'self'; script-src 'self' ${THEME_HASH}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`;
+const CSP = `default-src 'self'; script-src 'self' ${THEME_HASH} 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`;
 export function securityHeaders(req) {
   const csp = process.env.ART_CSP === "off" ? null : process.env.ART_CSP ?? CSP;
   return {
