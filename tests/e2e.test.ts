@@ -146,6 +146,47 @@ page P {
   assert.deepEqual(texts(), ["no offer"]);
 });
 
+// The game's tutorial: an `effect` (made once the page mounted) empties what the `if` reads. The
+// bindings of the branch, made again when the `if` opened, are newer than the effect, so creation
+// order alone ran them in the same update, before the `if` could close: `box.label` with box null.
+test("a binding waits for its `if` when an effect that ran before it, in the same update, changes what the `if` reads", async () => {
+  const { root } = await mountApp(`state n = 0
+
+component Card {
+  state box: Any = { label: "uno" }
+  state shown = 0
+  computed step = n
+  effect {
+    if step != shown {
+      shown = step
+      box = null
+    }
+  }
+  button "fill" -> box = { label: \`paso \${step}\` }
+  if step >= 0 && box {
+    text \`\${box.label} \${step}\`
+    text \`Paso \${step + 1}\`
+  }
+}
+
+page P {
+  Card
+  button "next" -> n++
+}`);
+  await new Promise((r) => setTimeout(r)); // the effect starts once the page is mounted
+  const [fill, next] = all(root, "button");
+  const texts = () => all(root, "span").map((s) => s.textContent);
+  assert.deepEqual(texts(), ["uno 0", "Paso 1"]);
+  next.click();
+  assert.deepEqual(texts(), []);
+  fill.click();
+  assert.deepEqual(texts(), ["paso 1 1", "Paso 2"]);
+  next.click();
+  assert.deepEqual(texts(), []);
+  fill.click();
+  assert.deepEqual(texts(), ["paso 2 2", "Paso 3"]);
+});
+
 test("layout props and flags become styles and classes", async () => {
   const { root } = await mountApp(`page P {
   grid cols=3 gap=2 pad=4 {

@@ -1,6 +1,8 @@
 // `test "..." { }` blocks and `art test`.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { check } from "../src/checker.ts";
 import { parse } from "../src/parser.ts";
@@ -315,4 +317,31 @@ test("art test: requests to other sites need a respond step; labels match with I
   const run = spawnSync(process.execPath, ["src/cli.ts", "test", dir], { encoding: "utf8" });
   assert.equal(run.status, 1);
   assert.match(run.stdout + run.stderr, /✗ "unstubbed"[\s\S]*doesn't reach other sites: add `respond "https:\/\/forms.example\/\*" 200 \{ \}`/);
+});
+
+test("art test: a server fn's .ts modules import each other without the extension, as the build allows", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "art-apptest-"));
+  const put = (file: string, text: string) => { mkdirSync(join(dir, file, ".."), { recursive: true }); writeFileSync(join(dir, file), text); };
+  put("lib/rules.ts", 'import { BASE } from "./base";\nimport { extra } from "./extra";\nexport const score = (n: number): number => n * BASE + extra;\n');
+  put("lib/base.ts", "export const BASE: number = 10;\n");
+  put("lib/extra/index.ts", "export const extra: number = 6;\n");
+  const src = `use "./lib/rules.ts" { score }
+
+server fn total() {
+  return score(2)
+}
+
+page P "/" {
+  data n = server.total()
+  text \`total \${n}\`
+}
+
+test "the server fn's modules load" {
+  open "/"
+  see "total 26"
+}
+`;
+  const r = await runTests([{ file: join(dir, "app.art"), src }]);
+  assert.ok(!("diagnostics" in r), JSON.stringify(r));
+  assert.deepEqual((r as any[]).map((t) => [t.ok, t.error ?? ""]), [[true, ""]]);
 });

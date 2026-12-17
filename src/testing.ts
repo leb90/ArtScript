@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Expr, Program, Stmt, TestDecl } from "./ast.ts";
 import { compile, type Source } from "./compile.ts";
+import { registerServerResolve } from "./server-modules.ts";
 
 export class StepError extends Error {}
 
@@ -254,6 +255,7 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
   // Next to the project, so the `use` imports of server fns resolve as they do in `art dev`.
   let fns: any = null;
   if (r.server) {
+    await registerServerResolve();
     const file = join(process.cwd(), ".art", `test-fns-${Date.now()}.mjs`);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, r.server.fns);

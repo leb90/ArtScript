@@ -2,6 +2,13 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.4 (2026-12-17)
+
+Two bugs found by the game.
+
+- An effect made before an `if` (an `effect` block, which starts once the page is mounted) could empty what the `if` reads while the bindings inside it still ran in the same update: `if step >= 0 && box { text box.label }` threw "Cannot read properties of null (reading 'label')" and the rest of that update was lost (a counter and a button label stayed stale). It happened once the branch had opened again, because its bindings were then newer than the effect. Every effect now knows the `if`, `for` or `effect` it was made in, and waits for it when that one is due again in the same update; the `if` runs first and removes what it no longer shows. Apps worked around it with `box?.label` inside the `if`.
+- `art dev` and `art test` load the local modules of server fns the way the build does: an import without its extension (`import { x } from "./rules"`), of a folder (`"./lib"`, its `index.ts`) or with `.js` for a `.ts` file now resolves. Node itself needs the extension, so a project that built and deployed fine stopped `art dev` with ERR_MODULE_NOT_FOUND as soon as a server fn used a module written that way (apps worked around it with `.ts` in every import).
+
 ## 0.3.3 (2026-12-16)
 
 From the shop app on Vercel and Postgres.
