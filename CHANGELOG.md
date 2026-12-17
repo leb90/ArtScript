@@ -9,6 +9,7 @@ Two Postgres bugs found running a game built for Vercel against Postgres, as Ver
 - **`unique` holds when two requests come at the same moment.** The server read before writing, and on Postgres two requests could both read "free" and both write (two players took the same seat in a room, 10 times out of 10). Each `unique` field, and the accounts' email, now has a UNIQUE index: the second write answers 409 like the check before it (`room "R1" is already used`, with `field`). On SQLite it also covers requests a server fn interleaves. If rows already repeat a value when a field becomes `unique`, the app still starts: a warning names the field, which keeps a plain index until the rows are fixed.
 - **Postgres stores values too long to index.** Every field had an index, and Postgres refuses an index entry over about 2.7 KB: saving a 700 KB text answered 500 ("index row requires 700016 bytes"). A field that gets a value over 2 KB now stops being indexed, for good and in every instance (table `_noindex`); its rows are still found and sorted. The other fields keep their indexes.
 - The tables are set up again once on the first start of 0.3.6 (to create the unique indexes).
+- Where there is no WebSocket (Vercel without `ART_WEBSOCKET=on`), `POST /api/_live` answers `{ "pass": null }` instead of a 404, which the browser logged as an error on every page; the page goes to the event stream the same way.
 
 ## 0.3.5 (2026-12-17)
 

@@ -130,7 +130,9 @@ test("art build --vercel: live data uses the event stream, and with ART_WEBSOCKE
     assert.equal(typeof handler, "function");
     await handler.ready;
     const plain = await listen(createServer(handler));
-    assert.equal((await fetch(`http://${plain}/api/_live`, { method: "POST", headers: json, body: "{}" })).status, 404);
+    const none = await fetch(`http://${plain}/api/_live`, { method: "POST", headers: json, body: "{}" });
+    assert.equal(none.status, 200, "no 404: the browser would log it as an error on every page");
+    assert.deepEqual(await none.json(), { pass: null });
 
     // ART_WEBSOCKET=on: an http.Server that takes the upgrade itself.
     process.env.ART_WEBSOCKET = "on";

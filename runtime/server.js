@@ -1266,7 +1266,7 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
       if (url.pathname === "/api/_live" && req.method === "POST") {
         // Without sockets (ART_WEBSOCKET=off, or on Vercel unless it is on) the page uses the event stream at once.
         const socketsOn = process.env.ART_WEBSOCKET === "on" || (process.env.ART_WEBSOCKET !== "off" && !process.env.VERCEL);
-        if (!socketsOn) throw new HttpError(404, "NOT_FOUND", "live data uses /api/_events here");
+        if (!socketsOn) return send(res, 200, { pass: null }), true; // no WebSocket here: the page uses /api/_events
         const pass = randomBytes(24).toString("hex");
         const now = Date.now();
         if (Math.random() < 0.05) await s.run(`DELETE FROM ${TOKENS} WHERE kind = 'live' AND expires < ?`, [now]);

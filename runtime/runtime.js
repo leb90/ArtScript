@@ -857,7 +857,7 @@ function liveStart() {
     let pass;
     try { pass = await request("POST", "_live", {}, true); } catch { return ++failures >= 3 ? toStream() : later(viaSocket); }
     if (stopped) return;
-    if (pass === null) return toStream(); // a server without WebSockets
+    if (pass === null || pass?.pass === null) return toStream(); // a server without WebSockets (404: before 0.3.6)
     let ws = null, opened = false, again = false;
     try { ws = new WebSocket(liveUrl(`/api/_live${pass?.pass ? `?t=${pass.pass}` : ""}`)); } catch { /* below */ }
     if (!ws) return toStream();
