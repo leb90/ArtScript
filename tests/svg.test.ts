@@ -30,6 +30,7 @@ const APP = `page Home {
       }
     }
     rect x=0 y=0 width=100 height=60 fill="url(#grass)" rx=4
+    image href="/logo.png" x=2 y=2 width=10 height=10
     for s in seats {
       g aria-label=\`Butaca \${s.id}\` class="seat" on:click=(picked = s.id) {
         circle cx=s.x cy=30 r=8 fill=(s.taken ? "#c33" : "#eee") stroke-width=2
@@ -38,7 +39,7 @@ const APP = `page Home {
     if picked > 0 {
       text \`Elegiste \${picked}\` x=50 y=55 text-anchor="middle" id="pick"
     }
-    g -> wide = !wide {
+    g aria-pressed=wide -> wide = !wide {
       title "Agrandar"
       path d="M90 5 L95 5 L95 10"
     }
@@ -62,9 +63,10 @@ test("svg: the drawing and its parts are SVG elements, with live attributes and 
     assert.equal(svg.namespaceURI, SVG_NS);
     assert.equal(svg.getAttribute("viewBox"), "0 0 100 60");
     assert.equal(svg.getAttribute("width"), "200");
-    for (const tag of ["rect", "circle", "linearGradient", "stop", "path", "title"])
+    for (const tag of ["rect", "circle", "linearGradient", "stop", "path", "title", "image"])
       assert.equal(svg.querySelector(tag)?.namespaceURI, SVG_NS, tag);
     assert.equal(svg.querySelector("stop")!.getAttribute("stop-color"), "#2f8f4e", "dashed names are kept");
+    assert.equal(svg.querySelector("image")!.getAttribute("href"), "/logo.png");
     assert.equal(svg.querySelectorAll("circle").length, 2, "for repeats parts");
     assert.equal(svg.querySelectorAll("circle")[1].getAttribute("fill"), "#c33");
     assert.equal(svg.querySelector("#pick"), null);
@@ -82,9 +84,11 @@ test("svg: the drawing and its parts are SVG elements, with live attributes and 
     const zoom = [...svg.querySelectorAll("g")].find((g) => g.querySelector("title"))!;
     assert.equal(zoom.getAttribute("role"), "button");
     assert.equal(zoom.getAttribute("tabindex"), "0");
+    assert.equal(zoom.getAttribute("aria-pressed"), "false", "ARIA states are written out");
     zoom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await new Promise((ok) => setTimeout(ok, 0));
     assert.equal(svg.getAttribute("width"), "400");
+    assert.equal(zoom.getAttribute("aria-pressed"), "true");
   } finally {
     await GlobalRegistrator.unregister();
   }
@@ -100,6 +104,7 @@ test("svg: checker", () => {
   assert.deepEqual(types(page('  svg aria-label="x" {\n    rect width=4 sm:width=8\n  }')), ["UNKNOWN_PROP"]);
   assert.deepEqual(types(page('  svg aria-label="x" {\n    rect width=4 animate="fade"\n  }')), ["UNKNOWN_PROP"]);
   assert.deepEqual(types(page('  text "plain text outside a drawing"')), [], "text outside svg is still the HTML element");
+  assert.deepEqual(types(page('  image "/a.png" alt="A"\n  svg aria-label="x" {\n    image href="/a.png" width=4 height=4\n  }')), [], "image is HTML outside a drawing and SVG inside");
 });
 
 test("svg: fmt keeps a drawing as written", () => {

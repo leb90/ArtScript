@@ -276,10 +276,13 @@ export function $sattr(n, name, fn) {
   let last = {};
   effect(() => {
     let v = fn();
-    if (name === "href" && unsafeUrl(v)) v = "#";
+    // `use href="#id"`, `image href="/logo.png"`: a root-relative URL gets the app's base path.
+    if (name === "href") v = unsafeUrl(v) ? "#" : withBase(v);
     if (v === last) return;
     last = v;
-    if (v == null || v === false) n.removeAttribute(name);
+    // ARIA states are written out ("true"/"false"), as on HTML elements.
+    if (name.startsWith("aria-")) v == null ? n.removeAttribute(name) : n.setAttribute(name, String(v));
+    else if (v == null || v === false) n.removeAttribute(name);
     else n.setAttribute(name, v === true ? "" : String(v));
   });
 }

@@ -821,7 +821,7 @@ class Checker {
     if (el.svg) return this.svgElement(el, scope);
     if (this.svgDepth > 0 && el.tag !== "slot") {
       this.err("HTML_IN_SVG", `'${el.tag}' is an HTML element: inside an \`svg\` go SVG elements`, el.loc, {
-        expr: el.tag, expected: [...SVG_ELEMENTS].slice(0, 12).join("|") + "|text|title",
+        expr: el.tag, expected: [...SVG_ELEMENTS].slice(0, 12).join("|") + "|text|title|image",
         fixes: el.tag === "button" || el.tag === "link" ? [`a clickable part: \`g aria-label="..." -> action { ... }\``] : ["`text \"...\" x=10 y=20` for a label in the drawing", "the HTML next to the `svg`, not inside it"],
       });
       return;

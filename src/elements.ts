@@ -80,7 +80,7 @@ export const SVG_ELEMENTS = new Set([
   "feMerge", "feMergeNode", "feMorphology", "feTurbulence", "feDisplacementMap", "animate", "animateTransform", "animateMotion",
 ]);
 // Inside a drawing these are SVG elements; outside, ArtScript's.
-export const SVG_IN_DRAWING = new Set(["text", "title"]);
+export const SVG_IN_DRAWING = new Set(["text", "title", "image"]);
 // The SVG elements whose positional value is their text (`text "Platea" x=10 y=20`).
 export const SVG_TEXT = new Set(["text", "title", "tspan", "textPath", "desc"]);
 
