@@ -415,3 +415,106 @@ server fn fill(name, amount) {
     logs: [["a", 10, 10], ["a", -4, 6], ["b", 4, 4]],
   });
 });
+
+const SEATS = `model Seat {
+  id: ID
+  room: String unique
+  who: String
+}
+
+api seats: Seat
+
+model Save {
+  id: ID
+  tag: String
+  data: String
+  extra: String?
+}
+
+api saves: Save
+`;
+
+test("postgres: a unique value asked for by several requests at the same moment goes to one of them, as with SQLite", { skip }, async () => {
+  const out = await same(SEATS, async ({ call }) => {
+    const tries = await Promise.all(Array.from({ length: 8 }, (_, i) => call("POST", "/seats", { room: "R1", who: `p${i}` })));
+    const lost = tries.find((t) => t.status === 409);
+    const a = (await call("POST", "/seats", { room: "A", who: "a" })).body;
+    const b = (await call("POST", "/seats", { room: "B", who: "b" })).body;
+    const moves = await Promise.all([call("PATCH", `/seats/${a.id}`, { room: "C" }), call("PATCH", `/seats/${b.id}`, { room: "C" })]);
+    const rows = (await call("GET", "/seats")).body;
+    return {
+      statuses: tries.map((t) => t.status).sort(),
+      lost: lost && { error: lost.body.error, field: lost.body.field, message: lost.body.message },
+      inR1: rows.filter((r: any) => r.room === "R1").length,
+      moves: moves.map((m) => m.status).sort(),
+      inC: rows.filter((r: any) => r.room === "C").length,
+    };
+  });
+  assert.deepEqual(out, {
+    statuses: [201, 409, 409, 409, 409, 409, 409, 409],
+    lost: { error: "CONFLICT", field: "room", message: 'room "R1" is already used' },
+    inR1: 1,
+    moves: [200, 409],
+    inC: 1,
+  });
+});
+
+test("postgres: a value too long to index is stored and found; its field stops being indexed, also after a restart", { skip }, async () => {
+  const schema = fresh();
+  const big = "x".repeat(700_000);
+  const app = await start(SEATS, { schema });
+  const c = new pg.Client({ connectionString: URL_ });
+  await c.connect();
+  try {
+    const indexes = async (table = "api_saves") => (await c.query("SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY 1", [schema, table])).rows.map((r) => r.indexname);
+    assert.ok((await indexes()).includes("idx_saves_data$t"));
+    const made = await app.call("POST", "/saves", { tag: "a", data: big });
+    assert.equal(made.status, 201, JSON.stringify(made.body).slice(0, 300));
+    assert.equal((await app.call("PATCH", `/saves/${made.body.id}`, { extra: big })).status, 200);
+    const where = async (w: object) => (await app.call("GET", `/saves?q=${encodeURIComponent(JSON.stringify({ where: w }))}`)).body.map((r: any) => r.tag);
+    assert.deepEqual(await where({ tag: "a" }), ["a"]);
+    // a value past the index limit that doesn't compress, short enough for a query string
+    const mid = randomBytes(1500).toString("hex");
+    assert.equal((await app.call("POST", "/saves", { tag: "m", data: mid })).status, 201);
+    assert.deepEqual(await where({ data: mid }), ["m"], "a long value is still found, without an index");
+    const now = await indexes();
+    assert.ok(!now.includes("idx_saves_data$t") && !now.includes("idx_saves_extra$t"), now.join());
+    assert.ok(now.includes("idx_saves_tag$t"), "the other fields keep theirs");
+    // another start (a new function instance, a new version of the models) doesn't bring it back
+    const again = await start(SEATS + "\nmodel Other {\n  id: ID\n}\n\napi others: Other\n", { schema });
+    assert.equal((await again.call("POST", "/saves", { tag: "b", data: big + "y" })).status, 201);
+    assert.ok(!(await indexes()).includes("idx_saves_data$t"));
+    const seats = await indexes("api_seats");
+    assert.ok(seats.includes("idx_seats_room$t$u") && !seats.includes("idx_seats_room$t"), `unique fields get a unique index: ${seats.join()}`);
+  } finally {
+    await c.end();
+  }
+});
+
+test("postgres: a field made unique over rows that already repeat a value keeps working, with a warning", { skip }, async () => {
+  const schema = fresh();
+  const plain = SEATS.replace("room: String unique", "room: String");
+  const before = await start(plain, { schema });
+  for (const who of ["a", "b"]) assert.equal((await before.call("POST", "/seats", { room: "R1", who })).status, 201);
+  const warned: string[] = [];
+  const warn = console.warn;
+  console.warn = (m: string) => warned.push(String(m));
+  try {
+    const after = await start(SEATS, { schema });
+    assert.match(warned.join("\n"), /seats\.room is unique, but some rows share a value/);
+    assert.equal((await after.call("POST", "/seats", { room: "R1", who: "c" })).status, 409, "the check before the write still applies");
+    assert.equal((await after.call("POST", "/seats", { room: "R2", who: "d" })).status, 201);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test("postgres: two sign-ups with the same email at the same moment make one account, as with SQLite", { skip }, async () => {
+  const out = await same(NOTES, async ({ call }) => {
+    const tries = await Promise.all(Array.from({ length: 5 }, () => call("POST", "/_auth/signup", { email: "same@x.co", password: "12345678" })));
+    const lost = tries.find((t) => t.status === 409);
+    return { statuses: tries.map((t) => t.status).sort(), message: lost?.body.message };
+  }) as { statuses: number[]; message?: string };
+  assert.equal(out.statuses.filter((s: number) => s === 409).length, 4, JSON.stringify(out));
+  assert.equal(out.message, "email 'same@x.co' is already registered");
+});

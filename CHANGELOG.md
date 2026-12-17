@@ -2,6 +2,14 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.6 (2026-12-17)
+
+Two Postgres bugs found running a game built for Vercel against Postgres, as Vercel runs it.
+
+- **`unique` holds when two requests come at the same moment.** The server read before writing, and on Postgres two requests could both read "free" and both write (two players took the same seat in a room, 10 times out of 10). Each `unique` field, and the accounts' email, now has a UNIQUE index: the second write answers 409 like the check before it (`room "R1" is already used`, with `field`). On SQLite it also covers requests a server fn interleaves. If rows already repeat a value when a field becomes `unique`, the app still starts: a warning names the field, which keeps a plain index until the rows are fixed.
+- **Postgres stores values too long to index.** Every field had an index, and Postgres refuses an index entry over about 2.7 KB: saving a 700 KB text answered 500 ("index row requires 700016 bytes"). A field that gets a value over 2 KB now stops being indexed, for good and in every instance (table `_noindex`); its rows are still found and sorted. The other fields keep their indexes.
+- The tables are set up again once on the first start of 0.3.6 (to create the unique indexes).
+
 ## 0.3.5 (2026-12-17)
 
 `live` data over a WebSocket, and only for what each page shows. Asked for by a real-time card game: a match room was reloaded by every write of every other room.

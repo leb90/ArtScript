@@ -364,17 +364,78 @@ async function migrate(s, name, model, schema, defaults, backup) {
 // One expression index per scalar field (and one on owner), so `where`, `sort`, `unique` and
 // private scopes don't scan the table; the database uses them when the query repeats the
 // expression. Indexes of fields that no longer exist are dropped.
-async function index(s, name, fields) {
+// - A `unique` field (and the accounts' email) gets a UNIQUE index: two requests at the same
+//   moment can't both take a value (the read before the write can't see the other one). If rows
+//   already share a value, the field keeps a plain index and a warning says which.
+// - Postgres can't index a value longer than about 2.7 KB: a field that gets one (a JSON blob, a
+//   long text) stops being indexed, and stays so (table _noindex; see `unindex`).
+const MAX_INDEXED = 2000; // bytes: below Postgres' limit even without compression
+async function index(s, name, fields, unique = new Set()) {
   const T = s.table(`api_${name}`);
   const prefix = `idx_${name}_`;
-  const want = Object.keys(fields).filter((f) => !/\[\]|^File/.test(fields[f]) && f !== "password").map((f) => s.sql.index(f, kindOf(fields[f])));
-  const names = new Set(want.map((i) => i.name));
+  let skip = new Set();
+  if (s.kind === "postgres") {
+    await s.exec(`CREATE TABLE IF NOT EXISTS ${s.table("_noindex")} (api TEXT NOT NULL, field TEXT NOT NULL, PRIMARY KEY (api, field))`);
+    skip = new Set((await s.all(`SELECT field FROM ${s.table("_noindex")} WHERE api = ?`, [name])).map((r) => r.field));
+  }
+  const want = Object.keys(fields)
+    .filter((f) => !/\[\]|^File/.test(fields[f]) && f !== "password" && (unique.has(f) || !skip.has(f)))
+    .map((f) => ({ f, ...s.sql.index(f, kindOf(fields[f])) }));
+  const names = new Set(want.flatMap((i) => (unique.has(i.f) ? [i.name, `${i.name}$u`] : [i.name])));
   const [q, args] = s.sql.indexes(`api_${name}`, prefix);
   for (const { name: idx } of await s.all(q, args)) {
     if (!names.has(idx.slice(prefix.length)) && idx !== `${prefix}owner`) await s.exec(`DROP INDEX ${s.sql.index_(idx)}`);
   }
   await s.exec(`CREATE INDEX IF NOT EXISTS "${prefix}owner" ON ${T}(owner)`);
-  for (const i of want) await s.exec(`CREATE INDEX IF NOT EXISTS "${prefix}${i.name}" ON ${T}(${i.on})`);
+  for (const i of want) {
+    if (unique.has(i.f)) {
+      const e = await attempt(s, `CREATE UNIQUE INDEX IF NOT EXISTS "${prefix}${i.name}$u" ON ${T}(${i.on})`);
+      if (!e) {
+        await s.exec(`DROP INDEX IF EXISTS ${s.sql.index_(`${prefix}${i.name}`)}`);
+        continue;
+      }
+      console.warn(`ArtScript: ${name}.${i.f} is unique, but some rows share a value, so the database can't enforce it (${e.message}). Fix those rows and restart.`);
+    }
+    const e = await attempt(s, `CREATE INDEX IF NOT EXISTS "${prefix}${i.name}" ON ${T}(${i.on})`);
+    if (e && s.kind === "postgres" && e.code === "54000") await s.run(`INSERT INTO ${s.table("_noindex")} (api, field) VALUES (?, ?) ON CONFLICT DO NOTHING`, [name, i.f]);
+    else if (e) throw e;
+  }
+}
+
+// A statement that may fail without spoiling the transaction it runs in (Postgres aborts the
+// whole transaction on an error; a savepoint keeps the rest). Resolves to the error, or null.
+async function attempt(s, q) {
+  if (s.kind !== "postgres") {
+    try { await s.exec(q); return null; } catch (e) { return e; }
+  }
+  await s.exec("SAVEPOINT art_attempt");
+  try {
+    await s.exec(q);
+    await s.exec("RELEASE SAVEPOINT art_attempt");
+    return null;
+  } catch (e) {
+    await s.exec("ROLLBACK TO SAVEPOINT art_attempt");
+    await s.exec("RELEASE SAVEPOINT art_attempt");
+    return e;
+  }
+}
+
+// The fields Postgres no longer indexes, by api (read once at start; `unindex` adds to it).
+async function loadNoIndex(s) {
+  s.noindex = new Map();
+  if (s.kind !== "postgres") return;
+  const rows = await s.all(`SELECT api, field FROM ${s.table("_noindex")}`).catch(() => []);
+  for (const r of rows) (s.noindex.get(r.api) ?? s.noindex.set(r.api, new Set()).get(r.api)).add(r.field);
+}
+
+// A value too long for an index arrived in field `f`: its index goes, for good, in every
+// instance (they read _noindex at start; one that still has the index drops it the same way).
+async function unindex(s, name, f, kind) {
+  const set = s.noindex?.get(name) ?? (s.noindex ??= new Map()).set(name, new Set()).get(name);
+  set.add(f);
+  await s.exec(`CREATE TABLE IF NOT EXISTS ${s.table("_noindex")} (api TEXT NOT NULL, field TEXT NOT NULL, PRIMARY KEY (api, field))`);
+  await s.run(`INSERT INTO ${s.table("_noindex")} (api, field) VALUES (?, ?) ON CONFLICT DO NOTHING`, [name, f]);
+  await s.exec(`DROP INDEX IF EXISTS ${s.sql.index_(`idx_${name}_${s.sql.index(f, kind).name}`)}`);
 }
 
 // Creates an api's table, migrates its rows and indexes it.
@@ -383,7 +444,10 @@ async function setupTable(s, schema, dataDir, name, { model }, backup) {
   const T = s.table(`api_${name}`);
   await s.exec(`CREATE TABLE IF NOT EXISTS ${T} (${s.sql.columns})`);
   await migrate(s, name, model, schema, schema.defaults?.[model] ?? {}, backup);
-  await index(s, name, fields);
+  const rules = schema.rules?.[model] ?? {};
+  const unique = new Set(Object.keys(rules).filter((f) => rules[f].unique && fields[f]));
+  if (schema.auth === name && fields.email) unique.add("email");
+  await index(s, name, fields, unique);
   // Older JSON-file data (<api>.json) is imported once on first start.
   const legacy = dataDir && join(dataDir, `${name}.json`);
   if (s.kind === "sqlite" && legacy && existsSync(legacy)) {
@@ -403,6 +467,37 @@ function makeTable(schema, s, name, { model, access, readonly }) {
   const sql = s.sql;
   const kind = (f) => kindOf(fields[f] ?? "Any");
   const defaults = schema.defaults?.[model] ?? {};
+  // Writes (see `index`): a value too long for Postgres to index first takes its field's index
+  // away; a unique value another request took in between answers 409, as the check before does.
+  const rules = schema.rules?.[model] ?? {};
+  const unique = new Set(Object.keys(rules).filter((f) => rules[f].unique && fields[f]));
+  if (isAuth && fields.email) unique.add("email");
+  const indexed = Object.keys(fields).filter((f) => !/\[\]|^File/.test(fields[f]) && f !== "password" && !unique.has(f));
+  const bytes = (v) => (typeof v === "string" ? Buffer.byteLength(v) : v && typeof v === "object" ? Buffer.byteLength(JSON.stringify(v)) : 0);
+  const conflict = (e, row) => {
+    const idx = e?.constraint ?? /UNIQUE constraint failed: index '([^']+)'/.exec(e?.message ?? "")?.[1] ?? "";
+    const prefix = `idx_${name}_`;
+    if (!idx.startsWith(prefix) || !idx.endsWith("$u")) return null;
+    const f = idx.slice(prefix.length, -2).replace(/\$t$/, "");
+    if (isAuth && f === "email") return new HttpError(409, "CONFLICT", `email '${row.email}' is already registered`);
+    return new HttpError(409, "CONFLICT", `${f} ${JSON.stringify(row[f])} is already used`, { field: f });
+  };
+  const write = async (q, args, row) => {
+    if (s.kind === "postgres") {
+      for (const f of indexed) if (bytes(row[f]) > MAX_INDEXED && !s.noindex?.get(name)?.has(f)) await unindex(s, name, f, kind(f));
+    }
+    for (let tries = 0; ; tries++) {
+      try {
+        return await s.run(q, args);
+      } catch (e) {
+        const taken = conflict(e, row);
+        if (taken) throw taken;
+        // index row too big: another instance still had the index, or it was close to the limit
+        if (e?.code !== "54000" || tries > 0) throw e;
+        for (const f of indexed) if (bytes(row[f]) > MAX_INDEXED / 2) await unindex(s, name, f, kind(f));
+      }
+    }
+  };
   const parse = (r) => (r ? (typeof r.data === "string" ? JSON.parse(r.data) : r.data) : null);
   // Relations (`author: User`): stored as the referenced row's id, returned as that row (one level).
   const refs = schema.refs?.[model] ?? {};
@@ -587,9 +682,9 @@ function makeTable(schema, s, name, { model, access, readonly }) {
       const taken = () => new HttpError(409, "CONFLICT", `${key} '${row[key]}' already exists`);
       if (await s.get(`SELECT 1 FROM ${T} WHERE id = ?`, [String(row[key])])) throw taken();
       try {
-        await s.run(`INSERT INTO ${T} (id, owner, data) VALUES (?, ?, ${sql.json})`, [String(row[key]), row.owner ?? null, JSON.stringify(row)]);
+        await write(`INSERT INTO ${T} (id, owner, data) VALUES (?, ?, ${sql.json})`, [String(row[key]), row.owner ?? null, JSON.stringify(row)], row);
       } catch (e) {
-        if (e?.code === "23505" || /UNIQUE constraint/.test(e?.message ?? "")) throw taken(); // created in between
+        if (e?.code === "23505" || /UNIQUE constraint/.test(e?.message ?? "")) throw taken(); // the same id, created in between
         throw e;
       }
       await changedHook(name, key ? row[key] : null, [snapshot(row)]);
@@ -605,8 +700,8 @@ function makeTable(schema, s, name, { model, access, readonly }) {
       const typed = !isAuth || changes.password !== undefined;
       if (!typed) row.password = prev.password;
       await check(row, me, typed);
-      if (access === "private") await s.run(`UPDATE ${T} SET data = ${sql.json}, owner = ? WHERE id = ?`, [JSON.stringify(row), row.owner ?? null, String(prev[key])]);
-      else await s.run(`UPDATE ${T} SET data = ${sql.json} WHERE id = ?`, [JSON.stringify(row), String(prev[key])]);
+      if (access === "private") await write(`UPDATE ${T} SET data = ${sql.json}, owner = ? WHERE id = ?`, [JSON.stringify(row), row.owner ?? null, String(prev[key])], row);
+      else await write(`UPDATE ${T} SET data = ${sql.json} WHERE id = ?`, [JSON.stringify(row), String(prev[key])], row);
       await changedHook(name, key ? prev[key] : null, [snapshot(row), snapshot(prev)]);
       return out(row);
     },
@@ -815,7 +910,7 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
   const tables = Object.fromEntries(Object.entries(schema.apis).map(([n, a]) => [n, makeTable(schema, s, n, a)]));
   // Tables and migrations. Postgres skips them when the models are those of its last start (one
   // query instead of dozens: a serverless function starts often).
-  const version = JSON.stringify({ storage: 1, models: schema.models, rules: schema.rules ?? {}, defaults: schema.defaults ?? {}, apis: schema.apis });
+  const version = JSON.stringify({ storage: 2, models: schema.models, rules: schema.rules ?? {}, defaults: schema.defaults ?? {}, apis: schema.apis });
   const known = s.kind === "postgres" && (await s.get(`SELECT fields FROM ${s.table("_schema")} WHERE api = '*'`).catch(() => null))?.fields === version;
   try {
     if (!known) {
@@ -825,6 +920,7 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
         if (tx.kind === "postgres") await tx.run(`INSERT INTO ${tx.table("_schema")} (api, fields) VALUES ('*', ?) ON CONFLICT (api) DO UPDATE SET fields = excluded.fields`, [version]);
       });
     }
+    await loadNoIndex(s);
     // A job's first run is one interval after its first start.
     for (const name of Object.keys(jobs)) await s.run(`INSERT INTO ${s.table("_jobs")} (name, last) VALUES (?, ?) ON CONFLICT DO NOTHING`, [name, Date.now()]);
   } catch (e) {

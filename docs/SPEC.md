@@ -22,7 +22,7 @@ page Users "/users" {
 ```
 
 - Types: `String Number Bool ID Email Date Fn Any File`, `model` names, `T[]` list, `T?` optional (may be null).
-- Field rules, enforced by the server: `name: String min=2 max=50` (length; for a Number, its value; for a list, its size), `code: String match="^[A-Z]{3}$"`, `email: Email unique`. On the accounts' `password`, they apply to the password as typed (sign-up, reset, a change), never to its stored hash.
+- Field rules, enforced by the server: `name: String min=2 max=50` (length; for a Number, its value; for a list, its size), `code: String match="^[A-Z]{3}$"`, `email: Email unique` (the database keeps it so even for two requests at the same moment). On the accounts' `password`, they apply to the password as typed (sign-up, reset, a change), never to its stored hash.
 - Defaults: `stock: Number = 0` (a literal); `create` may omit the field.
 - Files: `photo: File? max=2000000 accept="image/*"` (max in bytes). Pass the File from `file picked` straight to `create`/`update`: it's uploaded and stored as `{ url, name, type, size }` (`image post.photo.url`).
 - Changing a stored model needs no migration code; a new required field needs a default (or `?`); a renamed one: `title: String was="name"`.
