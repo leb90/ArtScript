@@ -677,7 +677,8 @@ export function $effect(fn) {
 
 // ---------- API client ----------
 let apiBase = "";
-export function setApiBase(url) { apiBase = url; }
+// Another server: a live connection to the previous one closes (the next live data opens one).
+export function setApiBase(url) { if (url !== apiBase) liveStop?.(); apiBase = url; }
 
 // Every read (api list/get, auth.me, server fns inside `data`) tracks this version; every write
 // (create/update/remove, signup/login/logout, server fns called from actions) bumps it, so all
@@ -711,7 +712,7 @@ let seeded = null;
 const readSeed = () => {
   try { return JSON.parse(document.getElementById("art-data")?.textContent || "{}"); } catch { return {}; }
 };
-async function request(method, path, body, quiet = method === "GET") {
+async function request(method, path, body, quiet = method === "GET", meta = null) {
   if (body !== undefined && method !== "GET") body = await uploads(body);
   // Writes are always JSON (the server requires it, as CSRF protection), even without a body.
   const init = method === "GET" ? { method } : { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
@@ -727,6 +728,7 @@ async function request(method, path, body, quiet = method === "GET") {
     }
   }
   const res = await fetch(url, { credentials: "same-origin", ...init });
+  if (meta) meta.reads = res.headers?.get?.("x-art-reads") ?? null;
   const data = res.status === 204 ? null : await res.json();
   if (res.ok) return data;
   if (quiet && (res.status === 404 || res.status === 401)) return null;
@@ -739,9 +741,9 @@ export function $api(name) {
   const at = (id) => `${name}/${encodeURIComponent(id)}`;
   const qs = (q) => (q && Object.keys(q).length ? `?q=${encodeURIComponent(JSON.stringify(q))}` : "");
   return {
-    list: (q) => read(name + qs(q)),
-    count: (q) => read(`${name}/_count${qs(q)}`),
-    get: (id) => read(at(id)),
+    list: (q) => { liveRead({ a: name, w: q?.where ?? null }); return read(name + qs(q)); },
+    count: (q) => { liveRead({ a: name, w: q?.where ?? null }); return read(`${name}/_count${qs(q)}`); },
+    get: (id) => { liveRead({ a: name, i: id }); return read(at(id)); },
     create: (obj) => request("POST", name, obj).then(bump),
     update: (id, changes) => request("PATCH", at(id), changes).then(bump),
     remove: (id) => request("DELETE", at(id)).then(bump),
@@ -762,7 +764,7 @@ export function $auth() {
     verifyEmail: (token) => request("POST", "_auth/verify", { token }).then(bump),
     // Leaves the page for the provider, which sends the user back signed in.
     loginWith: (provider) => { location.href = `${apiBase}/api/_auth/oauth/${provider}`; },
-    me: () => { dataVersion.v; return request("GET", "_auth/me"); },
+    me: () => { dataVersion.v; liveRead(null); return request("GET", "_auth/me"); },
   };
 }
 
@@ -773,67 +775,193 @@ export function $server() {
     get: (_, fn) => (...args) => {
       const reading = listener !== null;
       if (reading) dataVersion.v;
-      const p = request("POST", `_fn/${String(fn)}`, { args }, reading);
+      // In a live `data`, the apis it read (the server says them) are what it follows.
+      const sink = reading ? collecting : null;
+      const spec = sink ? { fn: null } : null;
+      const meta = spec ? {} : null;
+      if (spec) sink.push(spec);
+      const p = request("POST", `_fn/${String(fn)}`, { args }, reading, meta);
+      if (spec) p.then(() => { spec.fn = typeof meta.reads === "string" ? meta.reads.split(",").filter(Boolean) : undefined; liveSend(sink.key, sink); }, () => {});
       return reading ? p : p.then(bump);
     },
   });
 }
 
-// `data x = ... live`: one stream of server-sent events per page; each event names an api that
-// changed, and every `data` reloads (they reload after this client's writes anyway). Reconnects.
-let live = false;
-// Ends the open stream; the next one goes out with the current session (see `$auth`).
-let liveRestart = null;
-export function $live() {
-  if (live || typeof fetch === "undefined" || globalThis.__artSSR) return;
-  live = true;
-  const connect = async (wait) => {
-    const stop = new AbortController();
-    liveRestart = () => stop.abort();
+// ---------- live data ----------
+// `data x = ... live` also reloads when someone else changes what it read. While its expression
+// runs, its reads are collected: api list/count (with their `where`), get (the id) and server fns
+// (the server answers with the apis the fn read). The page opens one WebSocket (/api/_live, with a
+// one-time pass asked for with its cookie), tells the server what each live data read, and the
+// server says which data a change concerns: only those reload. Where a WebSocket can't connect, the
+// event stream (/api/_events) names the apis that changed instead. Both reconnect, and on each
+// connection every live data reloads once (it may have missed changes while disconnected).
+let collecting = null; // the reads of the live data whose expression is running
+const liveData = new Map(); // key → { reads, reload }
+let liveSeq = 0;
+let liveConn = null; // the open WebSocket's send, or null
+let liveMode = null; // "ws" | "sse" | null (not started)
+let liveRestart = null; // reconnects now (the session changed)
+
+function liveRead(spec) {
+  if (!collecting) return;
+  collecting.saw = true;
+  if (spec) collecting.push(spec);
+}
+
+// What one live data read, as the server takes it. Nothing it could follow: anything at all.
+function liveSpecs(reads) {
+  const out = [];
+  for (const r of reads) {
+    if (r.fn === null || r.fn === undefined) { if ("fn" in r) out.push({ any: true }); else out.push(r); }
+    else out.push({ fn: r.fn });
+  }
+  return out.length || reads.saw ? out : [{ any: true }];
+}
+
+function liveSend(key, reads) {
+  const d = liveData.get(key);
+  if (!d || (reads && d.reads !== reads) || !liveConn) return;
+  liveConn(JSON.stringify({ t: "sub", k: key, s: liveSpecs(d.reads) }));
+}
+
+function liveReloadAll() {
+  batch(() => { for (const d of liveData.values()) d.reload(); });
+}
+
+// The event stream's way: an api changed; the data that read it (or can't tell) reload.
+function liveApiChanged(names) {
+  batch(() => {
+    for (const d of liveData.values()) {
+      if (liveSpecs(d.reads).some((sp) => sp.any || names.includes(sp.a) || sp.fn?.some((n) => names.includes(n)))) d.reload();
+    }
+  });
+}
+
+const liveUrl = (path) => {
+  const base = /^https?:/.test(apiBase) ? apiBase : `${typeof location !== "undefined" ? location.origin : ""}${apiBase}`;
+  return base.replace(/^http/, "ws") + path;
+};
+
+let liveStop = null; // closes the connection when no live data is left (see $data)
+
+function liveStart() {
+  if (liveMode || typeof fetch === "undefined" || globalThis.__artSSR) return;
+  liveMode = typeof WebSocket === "function" ? "ws" : "sse";
+  let wait = 500, failures = 0, stopped = false;
+  // `unref`: in Node (tests, server rendering) a retry doesn't keep the process alive.
+  const later = (fn) => { setTimeout(() => { if (!stopped) fn(); }, wait)?.unref?.(); wait = Math.min(wait * 2, 10000); };
+  const toStream = () => { liveMode = "sse"; viaStream(); };
+  let close = () => {};
+  liveStop = () => { stopped = true; liveMode = null; liveConn = null; liveRestart = null; liveStop = null; close(); };
+  const viaSocket = async () => {
+    let pass;
+    try { pass = await request("POST", "_live", {}, true); } catch { return ++failures >= 3 ? toStream() : later(viaSocket); }
+    if (stopped) return;
+    if (pass === null) return toStream(); // a server without WebSockets
+    let ws = null, opened = false, again = false;
+    try { ws = new WebSocket(liveUrl(`/api/_live${pass?.pass ? `?t=${pass.pass}` : ""}`)); } catch { /* below */ }
+    if (!ws) return toStream();
+    close = () => { try { ws.close(); } catch { /* closed */ } };
+    liveRestart = () => { again = true; close(); };
+    ws.onopen = () => {
+      opened = true;
+      failures = 0;
+      wait = 500;
+      liveConn = (m) => { if (ws.readyState === 1) ws.send(m); };
+      for (const k of liveData.keys()) liveSend(k);
+      liveReloadAll();
+    };
+    ws.onmessage = (e) => {
+      let m = null;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m?.t === "ch" && Array.isArray(m.k)) batch(() => { for (const k of m.k) liveData.get(k)?.reload(); });
+    };
+    ws.onclose = () => {
+      liveConn = null;
+      if (stopped) return;
+      if (again) return viaSocket(); // the session changed: reconnect now, with the new one
+      if (!opened && ++failures >= 2) return toStream(); // WebSockets don't get through here
+      later(viaSocket);
+    };
+  };
+  const viaStream = async () => {
+    const ctl = new AbortController();
+    let again = false;
+    close = () => ctl.abort();
+    liveRestart = () => { again = true; ctl.abort(); };
     try {
-      const res = await fetch(`${apiBase}/api/_events`, { credentials: "same-origin", signal: stop.signal });
+      const res = await fetch(`${apiBase}/api/_events`, { credentials: "same-origin", signal: ctl.signal });
       const reader = res.body.getReader();
       const text = new TextDecoder();
       let buf = "";
       wait = 500;
+      liveReloadAll();
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         buf += text.decode(value, { stream: true });
         const events = buf.split("\n\n");
         buf = events.pop();
-        if (events.some((e) => e.startsWith("data:"))) bump();
+        const names = events.filter((e) => e.startsWith("data:")).map((e) => e.slice(5).trim());
+        if (names.length) liveApiChanged(names);
       }
     } catch { /* retried below */ }
-    if (stop.signal.aborted) return connect(500); // the session changed: reconnect now
-    // `unref`: in Node (tests, server rendering) a retry doesn't keep the process alive.
-    setTimeout(() => connect(Math.min(wait * 2, 10000)), wait)?.unref?.();
+    if (stopped) return;
+    if (again) return viaStream(); // the session changed: reconnect now
+    later(viaStream);
   };
-  connect(500);
+  if (liveMode === "ws") viaSocket();
+  else viaStream();
 }
+
+// Starts the live connection (compiled code starts it through `$data(..., true)`).
+export function $live() { liveStart(); }
 
 // `data x = expr`: runs `expr` tracking its dependencies and stores the result when it resolves.
 // Re-runs when a dependency changes; responses that arrive out of order are ignored.
 // `x.loading` is true until the first response arrives (reloads keep showing the current data, so
 // `if x.loading { spinner }` never flashes); `x.error` holds the last failure's message (null once
-// a request succeeds); `x.reload()` requests it again.
-export function $data(fn, initial) {
+// a request succeeds); `x.reload()` requests it again. `live`: see above.
+export function $data(fn, initial, live = false) {
   const s = signal(initial);
   s.loading = new Signal(true);
   s.error = new Signal(null);
   const again = new Signal(0);
   s.reload = () => { again.v = again._v + 1; };
+  const key = live && !globalThis.__artSSR ? `d${++liveSeq}` : null;
   let seq = 0;
   effect(() => {
     again.v;
     const id = ++seq;
+    const reads = key ? Object.assign([], { key, saw: false }) : null;
+    const outer = collecting;
+    collecting = reads;
     let p; // fn runs inside the effect, so what it reads (states, the data version) is tracked
-    try { p = Promise.resolve(fn()); } catch (e) { p = Promise.reject(e); }
+    try { p = Promise.resolve(fn()); } catch (e) { p = Promise.reject(e); } finally { collecting = outer; }
+    if (key) {
+      // Told again only when it reads something else (a server fn's answer is sent when it comes).
+      const shape = (r) => JSON.stringify([r.saw, ...r.map((x) => ("fn" in x ? "fn" : x))]);
+      const known = liveData.get(key);
+      if (known && shape(known.reads) === shape(reads)) known.reads = reads;
+      else {
+        liveData.set(key, { reads, reload: s.reload });
+        liveSend(key);
+      }
+      liveStart();
+    }
     p.then(
       (v) => { if (id === seq) batch(() => { s.v = v ?? initial; s.error.v = null; s.loading.v = false; }); },
       (e) => { if (id === seq) batch(() => { s.error.v = e?.message ?? String(e); s.loading.v = false; }); },
     );
   });
+  if (key) {
+    onDispose(() => {
+      liveData.delete(key);
+      liveConn?.(JSON.stringify({ t: "unsub", k: key }));
+      // No live data left on the page (another page is shown): the connection closes in a while.
+      if (!liveData.size) setTimeout(() => { if (!liveData.size) liveStop?.(); }, 15000)?.unref?.();
+    });
+  }
   return s;
 }
 

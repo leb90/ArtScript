@@ -94,7 +94,7 @@ DATABASE_URL=postgres://user:password@host/db node dist/server.js
 
 With `DATABASE_URL` set, the data goes to Postgres instead of SQLite: `art dev`, `dist/server.js` and the Vercel function alike (`art test` always uses a fresh SQLite database, never yours). The app needs the `pg` package, which `art build` bundles into `server.js`. The code doesn't change: each api is a table with the row as JSON, the server creates and migrates the tables when it starts, as with SQLite, and every field is indexed.
 
-What a shared database adds: several instances of the app can run at once (they set up the tables one at a time); a `server job` runs once per interval among all of them; `live` data reaches the pages connected to any of them (Postgres `LISTEN`/`NOTIFY`, on a connection of its own: `DATABASE_URL_UNPOOLED` when the URL goes through a pooler, as Neon's does); and uploads are kept in the database when there's no bucket (`ART_S3_BUCKET`).
+What a shared database adds: several instances of the app can run at once (they set up the tables one at a time); a `server job` runs once per interval among all of them; `live` data reaches the pages connected to any of them (Postgres `LISTEN`/`NOTIFY` with the changed row's short values, on a connection of its own: `DATABASE_URL_UNPOOLED` when the URL goes through a pooler, as Neon's does); and uploads are kept in the database when there's no bucket (`ART_S3_BUCKET`).
 
 The answers are those of SQLite: text compares and sorts in byte order (`"Z"` before `"a"`), empty values first going up. Two differences: `search` ignores case in every language (SQLite: only A to Z), and there's no automatic copy before a migration: use your host's backups. `ART_PG_SCHEMA=name` puts the tables in a schema of their own, so several apps can share one database.
 
@@ -113,11 +113,11 @@ writes Vercel's Build Output in `.vercel/output`: the built files go to Vercel's
 
 Or from your machine: `vercel link`, `vercel env pull`, then `npx art build --vercel && vercel deploy --prebuilt`.
 
-What changes on a serverless host: request bodies are limited to 4.5 MB (larger uploads need a bucket), rate limits count per instance, a `live` stream lasts as long as the function may run and then reconnects, and jobs run when Vercel Cron calls `/api/_jobs` (the build schedules it from the shortest `every`; it only runs the jobs that are due, so an early call is harmless; with `CRON_SECRET` set it needs that secret). Vercel's Hobby plan runs cron jobs once a day at most and is for non-commercial use.
+What changes on a serverless host: request bodies are limited to 4.5 MB (larger uploads need a bucket), rate limits count per instance, `live` data uses the event stream, which lasts as long as the function may run and then reconnects (with `ART_WEBSOCKET=on` a WebSocket instead, which also lasts until the function's max duration: 300 s on the Hobby plan, up to 800 s on Pro; each reconnection reloads the page's live data), and jobs run when Vercel Cron calls `/api/_jobs` (the build schedules it from the shortest `every`; it only runs the jobs that are due, so an early call is harmless; with `CRON_SECRET` set it needs that secret). Vercel's Hobby plan runs cron jobs once a day at most and is for non-commercial use.
 
 ## Behind a proxy (HTTPS)
 
-Terminate HTTPS at Caddy, nginx or the platform and forward to `PORT`. Pass `X-Forwarded-Proto: https` and `X-Forwarded-For` so the server sends HSTS and rate-limits by the real address, and set `ART_ORIGIN=https://app.example.com` for the links in emails.
+Terminate HTTPS at Caddy, nginx or the platform and forward to `PORT`. `live` data opens a WebSocket at `/api/_live`: Caddy passes it as it is; nginx needs `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade` and `proxy_set_header Connection "upgrade"` (without them the page falls back to server-sent events). Pass `X-Forwarded-Proto: https` and `X-Forwarded-For` so the server sends HSTS and rate-limits by the real address, and set `ART_ORIGIN=https://app.example.com` for the links in emails.
 
 ```
 app.example.com {
@@ -136,6 +136,7 @@ app.example.com {
 | `ART_PG_SCHEMA` | The Postgres schema of the app's tables (default: the database's `public`). |
 | `ART_PG_POOL` | Postgres connections per instance (10; 3 on Vercel). |
 | `CRON_SECRET` | Asked by `/api/_jobs` when set (Vercel Cron sends it). |
+| `ART_WEBSOCKET` | `off`: `live` data uses server-sent events instead of a WebSocket. `on`: on Vercel, the function is exported as an `http.Server` and `live` data uses a WebSocket (by default it uses server-sent events there). |
 | `ART_LOG=json` | One JSON log line per request. |
 | `ART_SSR=off` | Don't render pages on the server (they're rendered per request by default, with their data). |
 | `ART_CSP` | Replaces the Content-Security-Policy, or `off`. The default lets the page request and load styles only from its own origin: a `fetch` to another site or a remote `@import` (Google Fonts) is blocked, and `art check` warns about both (`CSP_BLOCKS`). Call other sites from a `server fn`, and serve fonts from `public/`. The page's one inline script, which applies a theme saved with `setTheme` before the first paint, is allowed by its hash: a CSP of your own keeps `script-src 'self' 'sha256-nlwWVYbbfscvkJADzpUJUCCDB/RtCBuSXGSEsxXRjSU='`, or the saved theme waits for `app.js` (the page shows the system's theme for a moment). The default also has `'wasm-unsafe-eval'`, so a library that uses WebAssembly (a barcode reader, a PDF tool) works; `eval` stays blocked. Serve its `.wasm` from `public/`: loading it from a CDN is a request to another site. |
@@ -151,4 +152,4 @@ app.example.com {
 
 - `GET /api/_health` → `{"ok":true}`.
 - `GET /api/_jobs`: runs the `server job`s that are due and answers `{"ran":[...]}` (for a scheduler such as Vercel Cron).
-- `GET /api/_metrics`: Prometheus text (requests by method and status, total time, open live streams).
+- `GET /api/_metrics`: Prometheus text (requests by method and status, total time, open live WebSockets and event streams).

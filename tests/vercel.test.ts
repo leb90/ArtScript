@@ -103,3 +103,60 @@ test("art build --vercel: served as Vercel serves it, on Postgres", { skip: URL_
   assert.equal((await fetch(`${base}/index.mjs`)).status, 200);
   assert.doesNotMatch(await (await fetch(`${base}/index.mjs`)).text(), /createHandler/, "the function's own code isn't served");
 });
+
+test("art build --vercel: live data uses the event stream, and with ART_WEBSOCKET=on a WebSocket on the exported server", { skip: URL_ ? false : "set ART_TEST_DATABASE_URL" }, async () => {
+  const { out: built } = build();
+  const schema = `t_${randomBytes(6).toString("hex")}`;
+  schemas.push(schema);
+  const env: Record<string, string> = { VERCEL: "1", DATABASE_URL: URL_!, ART_PG_SCHEMA: schema };
+  const saved = Object.fromEntries(["VERCEL", "DATABASE_URL", "ART_PG_SCHEMA", "ART_WEBSOCKET"].map((k) => [k, process.env[k]]));
+  // Vercel loads the function's folder alone, each copy a module of its own.
+  const load = async () => {
+    const out = mkdtempSync(join(tmpdir(), "art-vercel-out-"));
+    cpSync(built, out, { recursive: true });
+    return (await import(pathToFileURL(join(out, "functions", "app.func", "index.mjs")).href)).default;
+  };
+  const listen = async (s: Server) => {
+    servers.push(s);
+    await new Promise<void>((ok) => s.listen(0, ok));
+    return `localhost:${(s.address() as AddressInfo).port}`;
+  };
+  const json = { "content-type": "application/json" };
+  try {
+    Object.assign(process.env, env);
+    delete process.env.ART_WEBSOCKET;
+    // By default the export is the (req, res) handler, and the page is told to use the event stream.
+    const handler = await load();
+    assert.equal(typeof handler, "function");
+    await handler.ready;
+    const plain = await listen(createServer(handler));
+    assert.equal((await fetch(`http://${plain}/api/_live`, { method: "POST", headers: json, body: "{}" })).status, 404);
+
+    // ART_WEBSOCKET=on: an http.Server that takes the upgrade itself.
+    process.env.ART_WEBSOCKET = "on";
+    const server = await load();
+    assert.ok(server instanceof (await import("node:http")).Server, "the export is an http.Server");
+    await (server.listeners("request")[0] as unknown as { ready: Promise<void> }).ready;
+    const host = await listen(server);
+    const { pass } = await (await fetch(`http://${host}/api/_live`, { method: "POST", headers: json, body: "{}" })).json();
+    const ws = new WebSocket(`ws://${host}/api/_live?t=${pass}`);
+    const heard: string[] = [];
+    await new Promise<void>((ok, fail) => {
+      ws.onerror = () => fail(new Error("the WebSocket didn't open"));
+      ws.onmessage = (e) => {
+        heard.push(String(e.data));
+        if (String(e.data).includes('"hi"')) ok();
+      };
+    });
+    ws.send(JSON.stringify({ t: "sub", k: "d1", s: [{ a: "products", w: { name: "Lamp" } }] }));
+    ws.send(JSON.stringify({ t: "sub", k: "d2", s: [{ a: "products", w: { name: "Table" } }] }));
+    await new Promise((ok) => setTimeout(ok, 100));
+    await fetch(`http://${host}/api/products`, { method: "POST", headers: json, body: JSON.stringify({ name: "Lamp" }) });
+    const deadline = Date.now() + 5000;
+    while (!heard.some((m) => m.includes('"ch"')) && Date.now() < deadline) await new Promise((ok) => setTimeout(ok, 50));
+    ws.close();
+    assert.deepEqual(heard.filter((m) => m.includes('"ch"')).map((m) => JSON.parse(m).k), [["d1"]], "only the data whose where the new row matches");
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});

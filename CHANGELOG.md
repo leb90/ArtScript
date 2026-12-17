@@ -2,6 +2,19 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.5 (2026-12-17)
+
+`live` data over a WebSocket, and only for what each page shows. Asked for by a real-time card game: a match room was reloaded by every write of every other room.
+
+- **Each `data ... live` reloads only when someone else changes what it read.** While its expression runs, its reads are collected: the row of a `get(id)`, the `where` of a `list` or `count`, and for a server fn the apis it read (the server answers each server fn with an `x-art-reads` header). A change reloads the data whose `get` is that row, whose `where` its values match (before or after the change: a row that leaves a list reloads it too), whose server fn read its api, or whose rows show it through a relation. Before, every write anywhere reloaded every `data` of every page that had one `live`.
+- **A WebSocket at `/api/_live`** (in `art dev`, `node dist/server.js` and `art test`; on Vercel with `ART_WEBSOCKET=on`, below). The page asks for a one-time pass with its cookie (`POST /api/_live`, a JSON request a cross-site page can't send), opens the socket with it, and tells the server what each live data read; the server says which data a change concerns, never the rows themselves. Rows of a `private` api are only followed by their owner, and an anonymous page can't follow `login` apis. No new dependency: the server side is a small RFC 6455 implementation (`runtime/ws.js`).
+- **Where there is no WebSocket** (the server has none, as on Vercel by default, or a proxy doesn't pass upgrades and two tries fail) the page uses the event stream as before (`/api/_events`), which now names the apis that changed, so the data that didn't read them don't reload.
+- **Reconnects catch up.** After each (re)connection every live data reloads once: a change made while the page was disconnected (Vercel closes a function's connections at its max duration, 300 s on Hobby) is no longer missed.
+- With Postgres, each change goes between instances with the row's id and its short plain values (strings up to 200 characters, numbers, booleans), so an instance can match it against its own pages; a change too large for a NOTIFY reloads every read of its api. An instance of an older version that sends only the api's name is still understood.
+- On Vercel `live` stays on the event stream unless `ART_WEBSOCKET=on`: then `art build --vercel`'s function is exported as an `http.Server` with the WebSocket on it, as Vercel documents for WebSockets. Not yet tried on Vercel itself (the test loads the function the way Vercel does); a page that can't open the socket falls back to the event stream. `ART_WEBSOCKET=off` keeps any server on the event stream.
+- The connection closes 15 seconds after the last live data of the page is gone (another page is shown), so an idle tab doesn't keep a function running.
+- `/api/_metrics` counts the open live WebSockets (`art_live_sockets`).
+
 ## 0.3.4 (2026-12-17)
 
 Two bugs found by the game.

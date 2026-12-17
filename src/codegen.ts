@@ -386,9 +386,11 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
 }
 
 // The Vercel function of `art build --vercel`: the whole app (apis, pages, jobs) as one handler.
+// Vercel Functions take a WebSocket (live data) on an exported http.Server; ART_WEBSOCKET=off exports
+// the plain handler instead, and live data uses the event stream.
 export function vercelEntry(schema: ServerSchema): string {
   const { fns, ...rest } = schema;
-  return `import { createHandler } from "./server-runtime.js";\n\n${fns}\n\nexport default createHandler(${JSON.stringify(rest)}, fns, new URL(".", import.meta.url), jobs);\n`;
+  return `import { createServer } from "node:http";\nimport { createHandler } from "./server-runtime.js";\n\n${fns}\n\nconst handler = createHandler(${JSON.stringify(rest)}, fns, new URL(".", import.meta.url), jobs);\nconst server = createServer(handler);\nserver.on("upgrade", handler.upgrade);\n\n// ART_WEBSOCKET=on: an http.Server, as Vercel Functions take WebSockets; otherwise the (req, res) handler.\nexport default process.env.ART_WEBSOCKET === "on" ? server : handler;\n`;
 }
 
 export function serverEntry(schema: ServerSchema): string {
@@ -482,8 +484,8 @@ class ComponentGen {
       else if (m.kind === "Data") {
         // Lists start as [] so views can iterate right away, counts as 0; anything else as null.
         const method = m.expr.kind === "Call" && m.expr.callee.kind === "Member" ? m.expr.callee.prop : "";
-        this.emit(`const ${m.name} = $.$data(() => ${this.expr(m.expr, scope)}, ${method === "list" || m.startsEmpty ? "[]" : method === "count" ? "0" : "null"});`);
-        if (m.live) this.emit("$.$live();");
+        // `live`: it also reloads when someone else changes what it read (see $data in the runtime).
+        this.emit(`const ${m.name} = $.$data(() => ${this.expr(m.expr, scope)}, ${method === "list" || m.startsEmpty ? "[]" : method === "count" ? "0" : "null"}${m.live ? ", true" : ""});`);
       } else if (m.kind === "Fn") {
         const fs = scope.child();
         for (const p of m.params.flatMap(boundNames)) fs.vars.set(p, { kind: "param" });

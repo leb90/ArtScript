@@ -670,7 +670,7 @@ switch (cmd) {
     // Apis run in this same process; dev data lives in <project>/.art/data.
     const { createApi } = await import(pathToFileURL(SERVER_RUNTIME).href);
     const dataDir = join(projectRoot(target), ".art", "data");
-    let api: (((req: unknown, res: unknown) => Promise<boolean>) & { stop?: () => void }) | null = null;
+    let api: (((req: unknown, res: unknown) => Promise<boolean>) & { stop?: () => void; upgrade?: (req: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => boolean }) | null = null;
     let apiSchema = "";
     // The files the app is built from besides its .art files (see buildFiles), and the local modules
     // the server fns import (with what those import): a change to one rebuilds.
@@ -784,6 +784,8 @@ switch (cmd) {
       if (res.headersSent) res.destroy();
       else res.writeHead(500).end();
     }));
+    // Live data's WebSocket (/api/_live), to the current build's api.
+    server.on("upgrade", (req, socket, head) => { if (!api?.upgrade?.(req, socket, head)) socket.destroy(); });
 
     // If the port is busy, try the next one (like Vite).
     let port = Number(flag("--port") ?? 3000);

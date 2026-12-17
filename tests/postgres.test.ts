@@ -42,6 +42,7 @@ async function start(src: string, db: "sqlite" | { schema: string }) {
   const api = await createApi(r.server!, mkdtempSync(join(tmpdir(), "art-pg-")), mod.fns, mod.jobs, options);
   apis.push(api);
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
+  server.on("upgrade", (req, socket, head) => { if (!api.upgrade(req, socket, head)) socket.destroy(); });
   servers.push(server);
   await new Promise<void>((ok) => server.listen(0, ok));
   const base = `http://localhost:${(server.address() as AddressInfo).port}/api`;
@@ -312,6 +313,27 @@ test("postgres: live changes reach the streams of every instance", { skip }, asy
   while (!got.includes("data: msgs") && Date.now() < deadline) got += new TextDecoder().decode((await reader.read()).value);
   ctl.abort();
   assert.match(got, /data: msgs/);
+});
+
+test("postgres: a WebSocket on one instance hears the rows another instance writes, by its where", { skip }, async () => {
+  const schema = fresh();
+  const src = 'model Line {\n  id: ID\n  room: String\n  text: String\n}\n\napi lines: Line\n\npage Chat {\n  data lines = api.lines.list({ where: { room: "a" } }) live\n  for l in lines {\n    text l.text\n  }\n}\n';
+  const a = await start(src, { schema });
+  const b = await start(src, { schema });
+  const { body } = await a.call("POST", "/_live", {});
+  const ws = new WebSocket(`${a.base.replace("http", "ws")}/_live?t=${body.pass}`);
+  const heard: string[][] = [];
+  ws.onmessage = (e) => { const m = JSON.parse(String(e.data)); if (m.t === "ch") heard.push(m.k); };
+  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
+  ws.send(JSON.stringify({ t: "sub", k: "d1", s: [{ a: "lines", w: { room: "a" } }] }));
+  await new Promise((ok) => setTimeout(ok, 300)); // the LISTEN connection is up
+  await b.call("POST", "/lines", { room: "b", text: "otra sala" });
+  await b.call("POST", "/lines", { room: "a", text: "hola" });
+  const deadline = Date.now() + 5000;
+  while (!heard.length && Date.now() < deadline) await new Promise((ok) => setTimeout(ok, 20));
+  await new Promise((ok) => setTimeout(ok, 200));
+  ws.close();
+  assert.deepEqual(heard, [["d1"]], "only the row of room a, written on the other instance");
 });
 
 test("postgres: on Vercel without DATABASE_URL the app says what it needs", { skip }, async () => {

@@ -10,6 +10,7 @@ import { basename, extname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { renderRequest } from "./ssr.js";
+import { acceptWebSocket, rejectUpgrade } from "./ws.js";
 import { TYPES } from "./mime.js";
 import { THEME_JS } from "./theme.js";
 
@@ -27,6 +28,19 @@ const LOGIN_WINDOW = 15 * 60_000;
 const MAX_UPLOAD = Number(process.env.ART_MAX_UPLOAD ?? 10 * 1024 * 1024);
 // Uploaded files shown inline; anything else is downloaded (an uploaded page can't run here).
 const INLINE = /^(image\/(png|jpeg|gif|webp|avif)|video\/|audio\/|application\/pdf$|text\/plain$)/;
+
+// What a live event says about a row: its short plain values, to match the `where` of each live
+// `data`. It stays on the server (and between instances, in a Postgres NOTIFY): browsers only hear
+// which of their data changed.
+function snapshot(row) {
+  if (!row) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (k === "password") continue;
+    if (v === null || typeof v === "boolean" || typeof v === "number" || (typeof v === "string" && v.length <= 200)) out[k] = v;
+  }
+  return out;
+}
 
 // An error with an HTTP status; its body is sent as JSON. `fail(message)` in server fns throws one.
 export class HttpError extends Error {
@@ -578,7 +592,7 @@ function makeTable(schema, s, name, { model, access, readonly }) {
         if (e?.code === "23505" || /UNIQUE constraint/.test(e?.message ?? "")) throw taken(); // created in between
         throw e;
       }
-      await changedHook(name);
+      await changedHook(name, key ? row[key] : null, [snapshot(row)]);
       return out(row);
     },
     // The key and the owner never change; `replace` (PUT) drops omitted fields, update (PATCH) merges.
@@ -593,7 +607,7 @@ function makeTable(schema, s, name, { model, access, readonly }) {
       await check(row, me, typed);
       if (access === "private") await s.run(`UPDATE ${T} SET data = ${sql.json}, owner = ? WHERE id = ?`, [JSON.stringify(row), row.owner ?? null, String(prev[key])]);
       else await s.run(`UPDATE ${T} SET data = ${sql.json} WHERE id = ?`, [JSON.stringify(row), String(prev[key])]);
-      await changedHook(name);
+      await changedHook(name, key ? prev[key] : null, [snapshot(row), snapshot(prev)]);
       return out(row);
     },
     // All or nothing: this row and the `cascade` rows that go with it are deleted together.
@@ -601,7 +615,10 @@ function makeTable(schema, s, name, { model, access, readonly }) {
       const prev = await find(id, me);
       const rows = await doomed(prev[key], []);
       await s.batch([...rows.map(([t, i]) => [`DELETE FROM ${t.T} WHERE id = ?`, [String(i)]]), [`DELETE FROM ${T} WHERE id = ?`, [String(prev[key])]]]);
-      for (const n of new Set([...rows.map(([t]) => t.name), name])) await changedHook(n);
+      // The rows deleted with it: not known one by one, so every live read of their apis reloads.
+      for (const n of new Set(rows.map(([t]) => t.name))) if (n !== name) await changedHook(n, null, null);
+      const alone = !rows.some(([t]) => t.name === name);
+      await changedHook(name, alone && key ? prev[key] : null, alone ? [snapshot(prev)] : null);
       return null;
     },
     refs, peek,
@@ -815,22 +832,81 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
     throw e;
   }
 
-  // Live clients (`data ... live`) get the name of each api that changes; never the data. With
-  // Postgres every instance of the app hears every change (LISTEN/NOTIFY), when the app has `live`.
+  // Live data (`data ... live`). Each change is an event: the api, the row's id and its short plain
+  // values before and after (`snapshot`). With Postgres every instance hears every change
+  // (LISTEN/NOTIFY), when the app has `live`. Browsers never get the values:
+  // - over a WebSocket (/api/_live), each page says what its live data read (`liveSpecs`) and hears
+  //   only which of them changed, so a page reloads only the data a change concerns;
+  // - the event stream (/api/_events, when a WebSocket can't connect) names the apis that changed.
   const streams = new Set();
-  const tell = (name) => { for (const res of streams) res.write(`data: ${name}\n\n`); };
+  const sockets = new Set(); // { conn, me, subs: Map<data key, specs> }
+  // The apis whose rows show another api's rows (a relation, expanded when read): their data also
+  // changes when those rows do.
+  const readers = Object.fromEntries(Object.keys(tables).map((n) => [n, new Set()]));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [a, t] of Object.entries(tables)) {
+      for (const { api: b } of Object.values(t.refs)) {
+        for (const x of [a, ...readers[a]]) if (readers[b] && x !== b && !readers[b].has(x)) { readers[b].add(x); grew = true; }
+      }
+    }
+  }
+  const visible = (t, row, me) => {
+    if (t.access !== "private") return true;
+    const mine = me ? String(me[users.key]) : null;
+    return !!mine && (row.owner === undefined || String(row.owner) === mine || (t.isAuth && String(row[t.key]) === mine));
+  };
+  const sameValue = (a, b) => a === b || (a !== null && b !== null && a !== undefined && String(a) === String(b));
+  // Does a change concern one live read? `sp`: { a, i } (a get), { a, w } (a list or a count with
+  // that where), { fn: apis } (a server fn that read those apis), { any: true } (anything).
+  const concerns = (sp, ev, me) => {
+    if (sp.any) return true;
+    if (sp.fn) return sp.fn.some((n) => n === ev.a || readers[ev.a]?.has(n));
+    if (sp.a !== ev.a) return readers[ev.a]?.has(sp.a) ?? false;
+    const t = tables[ev.a];
+    if (!t || !Array.isArray(ev.r)) return true; // which rows isn't known: every read of the api
+    if (sp.i !== undefined) return ev.i === null || ev.i === undefined || sameValue(ev.i, sp.i);
+    return ev.r.some((row) => row && visible(t, row, me) && Object.entries(sp.w ?? {}).every(([f, v]) =>
+      v === null ? row[f] === null || row[f] === undefined || !(f in row) : typeof v === "object" || !(f in row) || sameValue(row[f], v)));
+  };
+  const deliver = (ev) => {
+    if (!ev || typeof ev.a !== "string") return;
+    const names = [ev.a, ...(readers[ev.a] ?? [])];
+    for (const res of streams) for (const n of names) res.write(`data: ${n}\n\n`);
+    for (const c of sockets) {
+      const keys = [];
+      for (const [k, specs] of c.subs) if (specs.some((sp) => concerns(sp, ev, c.me))) keys.push(k);
+      if (keys.length) c.conn.send(JSON.stringify({ t: "ch", k: keys }));
+    }
+  };
+  // A NOTIFY from another instance: an event, or (an instance of an older version) an api's name.
+  const hear = (payload) => {
+    let ev = null;
+    try { ev = JSON.parse(payload); } catch { /* a name */ }
+    deliver(ev && typeof ev === "object" && typeof ev.a === "string" ? ev : { a: String(payload), i: null, r: null });
+  };
   const channel = `art_${options.pgSchema ?? process.env.ART_PG_SCHEMA ?? "public"}`;
   const shared = s.kind === "postgres" && !!schema.live;
   let listening = null; // resolves to the function that stops listening
-  const changed = async (name) => {
-    if (!shared) return tell(name);
+  const startListening = () => {
+    if (shared && !listening) listening = s.listen(channel, hear).catch((e) => { console.error(`live: ${e.message}`); listening = null; return null; });
+  };
+  const stopListening = () => {
+    if (!streams.size && !sockets.size && listening) { const l = listening; listening = null; l.then((stop) => stop?.()); }
+  };
+  const changed = async (name, id = null, rows = null) => {
+    const ev = { a: name, i: id ?? null, r: rows };
+    if (!shared) return deliver(ev);
+    let payload = JSON.stringify(ev);
+    // A NOTIFY carries at most 8000 bytes: without the values, every read of the api reloads.
+    if (Buffer.byteLength(payload) > 7900) payload = JSON.stringify({ a: name, i: id ?? null, r: null });
     try {
-      await s.notify(channel, name);
+      await s.notify(channel, payload);
     } catch (e) {
       console.error(`live: ${e.message}`);
-      return tell(name);
+      return deliver(ev);
     }
-    if (!listening) tell(name); // this instance's own streams hear it through LISTEN otherwise
+    if (!listening) deliver(ev); // this instance's own clients hear it through LISTEN otherwise
   };
   for (const t of Object.values(tables)) t.link(tables, changed);
   const users = schema.auth ? tables[schema.auth] : null;
@@ -934,7 +1010,7 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
       if (url.pathname === "/api/_metrics") {
         const lines = ["# TYPE art_requests_total counter", ...[...metrics.requests].map(([k, n]) => { const [m, st] = k.split("|"); return `art_requests_total{method="${m}",status="${st}"} ${n}`; }),
           "# TYPE art_request_seconds_sum counter", `art_request_seconds_sum ${metrics.seconds.toFixed(3)}`, "# TYPE art_request_seconds_count counter", `art_request_seconds_count ${metrics.count}`,
-          "# TYPE art_live_streams gauge", `art_live_streams ${streams.size}`];
+          "# TYPE art_live_streams gauge", `art_live_streams ${streams.size}`, "# TYPE art_live_sockets gauge", `art_live_sockets ${sockets.size}`];
         res.writeHead(200, { "content-type": "text/plain; version=0.0.4" }).end(lines.join("\n") + "\n");
         return true;
       }
@@ -949,13 +1025,13 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
         res.write(": live\n\n");
         streams.add(res);
-        if (shared && !listening) listening = s.listen(channel, tell).catch((e) => { console.error(`live: ${e.message}`); listening = null; return null; });
+        startListening();
         const ping = setInterval(() => res.write(": ping\n\n"), 25000);
         ping.unref?.(); // an open stream doesn't keep the process alive
         req.on("close", () => {
           clearInterval(ping);
           streams.delete(res);
-          if (!streams.size && listening) { const l = listening; listening = null; l.then((stop) => stop?.()); }
+          stopListening();
         });
         return true;
       }
@@ -1087,12 +1163,30 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
         return send(res, 200, await users.out(user), await startSession(req, user)), true;
       }
 
+      // ---------- live: a one-time pass for the WebSocket ----------
+      // The page asks for it with its cookie (a JSON POST, which a cross-site page can't send) and
+      // opens /api/_live?t=<pass> with it: the socket is the signed-in user's without relying on
+      // the browser sending cookies with a WebSocket.
+      if (url.pathname === "/api/_live" && req.method === "POST") {
+        // Without sockets (ART_WEBSOCKET=off, or on Vercel unless it is on) the page uses the event stream at once.
+        const socketsOn = process.env.ART_WEBSOCKET === "on" || (process.env.ART_WEBSOCKET !== "off" && !process.env.VERCEL);
+        if (!socketsOn) throw new HttpError(404, "NOT_FOUND", "live data uses /api/_events here");
+        const pass = randomBytes(24).toString("hex");
+        const now = Date.now();
+        if (Math.random() < 0.05) await s.run(`DELETE FROM ${TOKENS} WHERE kind = 'live' AND expires < ?`, [now]);
+        await s.run(`INSERT INTO ${TOKENS} (hash, kind, "user", expires) VALUES (?, 'live', ?, ?)`, [sha256(pass), me && users ? String(me[users.key]) : "", now + 60_000]);
+        return send(res, 200, { pass }), true;
+      }
+
       // ---------- server functions ----------
       const f = /^\/api\/_fn\/([\w$]+)$/.exec(url.pathname);
       if (f) {
         if (!Object.hasOwn(fns, f[1]) || req.method !== "POST") throw new HttpError(404, "NOT_FOUND", `no server fn named '${f[1]}'`);
-        const result = await fns[f[1]]({ db, me: publicMe, fail, email }, ...(Array.isArray(body.args) ? body.args : []));
-        return send(res, 200, result ?? null), true;
+        // The apis it read (x-art-reads): a live `data` that calls it reloads when they change.
+        const reads = new Set();
+        const watched = Object.fromEntries(Object.entries(db).map(([n, t]) => [n, { ...t, list: (q) => (reads.add(n), t.list(q)), count: (q) => (reads.add(n), t.count(q)), get: (id) => (reads.add(n), t.get(id)) }]));
+        const result = await fns[f[1]]({ db: watched, me: publicMe, fail, email }, ...(Array.isArray(body.args) ? body.args : []));
+        return send(res, 200, result ?? null, { "x-art-reads": [...reads].join(",") }), true;
       }
 
       // ---------- REST ----------
@@ -1138,8 +1232,66 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
       return send(res, 500, { error: "SERVER_ERROR", message: String(e?.message ?? e) }), true;
     }
   };
+  // A WebSocket for live data: /api/_live?t=<pass>. Without a pass it is anonymous (public apis
+  // only). Each message from the page: { t: "sub", k, s } (what one live data read), { t: "unsub", k }.
+  // To the page: { t: "ch", k: [keys] } (those data changed). False when the upgrade isn't this.
+  const MAX_SUBS = 500;
+  let beat = null;
+  handler.upgrade = (req, socket, head) => {
+    const url = URL.parse(req.url ?? "/", "http://localhost");
+    if (url?.pathname !== "/api/_live") return false;
+    (async () => {
+      const pass = url.searchParams.get("t") ?? "";
+      let me = null;
+      if (pass) {
+        const row = await s.get(`SELECT "user", expires FROM ${TOKENS} WHERE hash = ? AND kind = 'live'`, [sha256(pass)]);
+        if (!row || row.expires < Date.now()) return rejectUpgrade(socket, 401, "Unauthorized");
+        await s.run(`DELETE FROM ${TOKENS} WHERE hash = ?`, [sha256(pass)]);
+        if (row.user && users) { try { me = await users.find(row.user, ALL); } catch { me = null; } }
+      }
+      const conn = acceptWebSocket(req, socket, head);
+      if (!conn) return;
+      const c = { conn, me, subs: new Map() };
+      sockets.add(c);
+      startListening();
+      // A ping every 25 s keeps proxies from closing a quiet connection; one silent for 70 s is gone.
+      beat ??= setInterval(() => {
+        for (const x of sockets) { if (Date.now() - x.conn.lastSeen > 70_000) x.conn.close(1001, "gone"); else x.conn.ping(); }
+      }, 25_000);
+      beat.unref?.();
+      conn.on("message", (text) => {
+        let m = null;
+        try { m = JSON.parse(text); } catch { return conn.close(1003, "send JSON"); }
+        if (m?.t === "sub" && typeof m.k === "string" && m.k.length <= 64) {
+          if (c.subs.size < MAX_SUBS || c.subs.has(m.k)) c.subs.set(m.k, liveSpecs(m.s, c.me));
+        } else if (m?.t === "unsub" && typeof m.k === "string") c.subs.delete(m.k);
+      });
+      conn.on("close", () => {
+        sockets.delete(c);
+        if (!sockets.size && beat) { clearInterval(beat); beat = null; }
+        stopListening();
+      });
+      conn.send('{"t":"hi"}');
+    })().catch((e) => {
+      console.error(`live: ${e?.message ?? e}`);
+      rejectUpgrade(socket, 500, "Internal Server Error");
+    });
+    return true;
+  };
+  // What a page says one live data read, kept only for apis it may read.
+  const readable = (n, me) => { const t = tables[n]; return !!t && (!!me || (t.access !== "login" && t.access !== "private" && !t.isAuth)); };
+  const liveSpecs = (raw, me) => (Array.isArray(raw) ? raw.slice(0, 20) : []).flatMap((sp) => {
+    if (!sp || typeof sp !== "object") return [];
+    if (sp.any === true) return [{ any: true }];
+    if (Array.isArray(sp.fn)) return [{ fn: sp.fn.map(String).filter((n) => readable(n, me)).slice(0, 50) }];
+    if (typeof sp.a !== "string" || !readable(sp.a, me)) return [];
+    if (sp.i !== undefined && sp.i !== null) return [{ a: sp.a, i: String(sp.i) }];
+    return [{ a: sp.a, w: sp.w && typeof sp.w === "object" && !Array.isArray(sp.w) ? sp.w : null }];
+  });
   handler.stop = () => {
     timers.forEach(clearInterval);
+    // Open sockets reconnect (to the new build in `art dev`) and reload their live data.
+    for (const c of sockets) c.conn.close(1012, "restarting");
     listening?.then((stop) => stop?.());
   };
   // Closes the database (tests; a server that shuts down).
@@ -1286,6 +1438,10 @@ export function createHandler(schema, fns, rootUrl, jobs = {}) {
     else res.writeHead(500).end();
   });
   handler.ready = ready;
+  // A WebSocket (live data): the http.Server's "upgrade" event goes here.
+  handler.upgrade = (req, socket, head) => {
+    ready.then((api) => { if (!api.upgrade(req, socket, head)) rejectUpgrade(socket, 404, "Not Found"); }, () => rejectUpgrade(socket, 500, "Internal Server Error"));
+  };
   return handler;
 }
 
@@ -1293,6 +1449,7 @@ export function createHandler(schema, fns, rootUrl, jobs = {}) {
 export function serve(schema, fns, rootUrl, port = Number(process.env.PORT ?? 3000), jobs = {}) {
   const handler = createHandler(schema, fns, rootUrl, jobs);
   const server = createServer(handler);
+  server.on("upgrade", handler.upgrade);
   // Models the stored rows can't follow (see `migrate`), or a database that can't be reached:
   // said once, and the server stops.
   handler.ready.catch((e) => {
