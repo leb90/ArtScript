@@ -2,13 +2,21 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.8 (2026-12-17)
+
+Two gaps in 0.3.7's drawings, found when the game's stadium drawing went from `.ts` to `.art`.
+
+- ARIA states on a drawing's parts are written out, as on HTML elements: `aria-pressed=on` gives `"true"` or `"false"`. Before, `true` gave an empty attribute and `false` removed it, which screen readers don't read as a state.
+- Inside an `svg`, `image` is SVG's picture: `image href="/logo.png" x=0 y=0 width=10 height=10`. Outside, it is the HTML image as before. Before, it was an `HTML_IN_SVG` error.
+- A root-relative `href=` in a drawing (`image`, `use`) gets the app's base path (`art build --base`), as `src=` and `href=` do on HTML elements.
+
 ## 0.3.7 (2026-12-17)
 
 **Drawings in `.art`: `svg` and its parts are elements.** Asked for by a game that draws its stadium and its sports complex; before, a drawing had to be a `.ts` file writing `innerHTML` into a `ref`.
 
 - `svg`, `g`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path`, `text`, `tspan`, `title`, `defs`, `use`, `symbol`, `linearGradient`, `radialGradient`, `stop`, `pattern`, `clipPath`, `mask`, `marker`, the common `fe*` filters and `animate`/`animateTransform`/`animateMotion` are created in the SVG namespace. Attributes keep their SVG names and case (`viewBox`, `stroke-width=2`, `text-anchor="middle"`) and take any expression: `circle cx=p.x r=(big ? 8 : 4)` updates when the state changes. `if` and `for` work inside a drawing.
-- Inside an `svg`, `text`, `title` and `image` are SVG's (a label at `x=`/`y=`, a part's tooltip, a picture at `href=`); outside, they are the HTML elements as before.
-- A part with `->` is a button: it gets `role="button"`, `tabindex="0"`, and Enter or Space press it. ARIA states are written out as on HTML elements (`aria-pressed=on` gives `"true"`/`"false"`). `on:click=` and other `on:` events work as on any element.
+- Inside an `svg`, `text` and `title` are SVG's (a label at `x=`/`y=`, a part's tooltip); outside, they are the HTML elements as before.
+- A part with `->` is a button: it gets `role="button"`, `tabindex="0"`, and Enter or Space press it. `on:click=` and other `on:` events work as on any element.
 - The checker: an HTML element inside an `svg` is an error (`HTML_IN_SVG`); a value on a part that doesn't take text is `NO_CONTENT` (only `text`, `tspan`, `title`, `desc` do); motion flags and responsive props (`sm:width=`) on a part are `UNKNOWN_PROP`; a clickable part without `aria-label=` or a `title` child is a warning (`SVG_UNNAMED`).
 - Prerendered and server-rendered HTML keep the attributes' case (`viewBox`, `linearGradient`).
 - `art test`'s `click "Name"` finds a part with `->` by its `aria-label`, as it finds a button.
