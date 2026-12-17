@@ -341,6 +341,8 @@ export function installDemo(schema, fns = {}, jobs = {}, base = "") {
     const path = url.pathname.slice(prefix.length);
     // `data ... live`: a stream that stays open (nobody else writes to this visitor's data).
     if (path === "_events") return new Response(new ReadableStream({ start() {} }), { status: 200, headers: { "content-type": "text/event-stream" } });
+    // No WebSocket here: the page falls back to that stream.
+    if (path === "_live") return new Response(JSON.stringify({ error: "NOT_FOUND" }), { status: 404, headers: { "content-type": "application/json" } });
     let body = init.body;
     if (typeof body === "string" && (headers.get("content-type") ?? "").startsWith("application/json")) {
       try { body = JSON.parse(body); } catch { body = undefined; }

@@ -1,5 +1,5 @@
-// `live` and sessions: when the session changes (sign-up, login, logout), the event stream is opened
-// again with the new cookie, so a server that scopes events to the signed-in user keeps working.
+// `live` and sessions: when the session changes (sign-up, login, logout), the live connection is
+// opened again with a pass asked for with the new cookie, so the server scopes it to the new user.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
@@ -17,14 +17,15 @@ const SRC = "model User {\n  id: ID\n  email: Email unique\n  password: String m
 const servers: ReturnType<typeof createServer>[] = [];
 after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } });
 
-test("live: the event stream reconnects with the new session after sign-up and logout", async () => {
+test("live: the live connection reconnects with the new session after sign-up and logout", async () => {
   const r = compile([{ file: "a.art", src: SRC }]);
   const api = await createApi(r.server!, mkdtempSync(join(tmpdir(), "art-live-session-")));
-  const streams: string[] = []; // the cookie each /api/_events connection came with
+  const streams: string[] = []; // the cookie each pass for /api/_live was asked for with
   const server = createServer(async (req, res) => {
-    if (req.url === "/api/_events") streams.push(String(req.headers.cookie ?? "").replace(/=.*/, "") || "none");
+    if (req.url === "/api/_live" && req.method === "POST") streams.push(String(req.headers.cookie ?? "").replace(/=.*/, "") || "none");
     if (!(await api(req, res))) res.writeHead(404).end();
   });
+  server.on("upgrade", (req, socket, head) => { if (!api.upgrade(req, socket, head)) socket.destroy(); });
   servers.push(server);
   await new Promise<void>((ok) => server.listen(0, ok));
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -46,12 +47,13 @@ test("live: the event stream reconnects with the new session after sign-up and l
     assert.deepEqual(streams, ["none"]);
     await $auth().signup({ email: "a@x.co", password: "12345678" });
     await until(2);
-    assert.equal(streams.length, 2, "a new stream after signing up");
+    assert.equal(streams.length, 2, "a new connection after signing up");
     assert.notEqual(streams[1], "none", "carrying the session cookie");
     await $auth().logout();
     await until(3);
-    assert.equal(streams.length, 3, "a new stream after logging out");
+    assert.equal(streams.length, 3, "a new connection after logging out");
   } finally {
     globalThis.fetch = nodeFetch;
+    api.stop();
   }
 });

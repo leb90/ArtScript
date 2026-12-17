@@ -20,8 +20,9 @@ Please report vulnerabilities privately through GitHub's **Report a vulnerabilit
 - **XSS**: text is set with `textContent`; `javascript:`, `vbscript:` and `data:text/html` URLs from data become `#`.
 - **Headers** (`art build` server): CSP (`script-src 'self'`, plus `'wasm-unsafe-eval'` for WebAssembly but never `eval`; `ART_CSP` to change it or `off`), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, and HSTS behind an HTTPS proxy (`X-Forwarded-Proto: https`).
 - **Static files**: the data directory, the server code and dotfiles are never served.
+- **Live data**: the WebSocket at `/api/_live` opens with a one-time pass the page gets with its cookie through a JSON request (60 seconds), so another site can't open one as the user. The server tells each page which of its data to reload, never the rows: the page reloads them through the api, with the same rules as any read. Rows of a `private` api are followed only by their owner.
 
 ## Known limits
 
-- Rate limits and live streams are per process; behind several processes, use a shared limiter at the proxy.
+- Rate limits are per process; behind several processes, use a shared limiter at the proxy. `live` data reaches the pages of every process only with Postgres.
 - No CORS: the api is meant to be served from the app's own origin.

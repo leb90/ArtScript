@@ -285,6 +285,7 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
   async function runOne(t: TestDecl): Promise<TestResult> {
     // A fresh server and database per test (or the app's own server, reset first when asked).
     let server: Server | null = null;
+    let stopApi: (() => void) | null = null;
     let url = "http://localhost:3999/";
     let setup: string | null = null; // why the test can't start
     if (options.api) {
@@ -307,6 +308,8 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
       // Always a fresh SQLite database: a DATABASE_URL in the environment is the app's real data.
       const api = await createApi(r.server, mkdtempSync(join(dir, "data-")), fns.fns, {}, { databaseUrl: "" });
       server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
+      server.on("upgrade", (req, socket, head) => { if (!api.upgrade?.(req, socket, head)) socket.destroy(); });
+      stopApi = () => api.stop?.();
       await new Promise<void>((ok) => server!.listen(0, ok));
       url = `http://localhost:${(server.address() as AddressInfo).port}/`;
     }
@@ -331,6 +334,8 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
     } finally {
       thrown = null;
       await leave(reg);
+      stopApi?.(); // its WebSockets (an upgraded connection isn't the server's any more)
+      stopApi = null;
       server?.closeAllConnections();
       server?.close();
     }
