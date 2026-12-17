@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { check } from "../src/checker.ts";
 import { parse } from "../src/parser.ts";
 import { printProgram } from "../src/printer.ts";
@@ -344,4 +346,25 @@ test "the server fn's modules load" {
   const r = await runTests([{ file: join(dir, "app.art"), src }]);
   assert.ok(!("diagnostics" in r), JSON.stringify(r));
   assert.deepEqual((r as any[]).map((t) => [t.ok, t.error ?? ""]), [[true, ""]]);
+});
+
+test("art test: a test's app is freed once the test is over (a run doesn't keep one copy per test)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "art-apptest-"));
+  // Each mount runs this module again: it makes a big table and lets the test see whether it's still alive.
+  writeFileSync(join(dir, "big.ts"), "const big = { rows: Array.from({ length: 200000 }, (_, i) => ({ i })) };\nconst g = globalThis as any;\n(g.__artTestRefs ??= []).push(new WeakRef(big));\nexport const size = (): number => big.rows.length;\n");
+  const one = (n: number) => `test "mount ${n}" {\n  open "/"\n  see "rows 200000"\n}\n`;
+  const src = `use "./big.ts" { size }\n\npage P "/" {\n  text \`rows \${size()}\`\n}\n\n${[1, 2, 3, 4].map(one).join("\n")}`;
+  const r = await runTests([{ file: join(dir, "app.art"), src }]);
+  assert.deepEqual((r as any[]).map((t) => [t.ok, t.error ?? ""]), [[true, ""], [true, ""], [true, ""], [true, ""]]);
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc") as () => void;
+  await new Promise((ok) => setTimeout(ok, 10));
+  gc();
+  await new Promise((ok) => setTimeout(ok, 10));
+  gc();
+  const refs = (globalThis as any).__artTestRefs as WeakRef<object>[];
+  delete (globalThis as any).__artTestRefs;
+  // The page is mounted before each test and again by its `open "/"`: two per test.
+  assert.equal(refs.length, 8);
+  assert.deepEqual(refs.filter((x) => x.deref() !== undefined).length, 0);
 });

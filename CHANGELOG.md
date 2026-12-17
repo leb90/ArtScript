@@ -4,11 +4,12 @@ ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0
 
 ## 0.3.8 (2026-12-17)
 
-Two gaps in 0.3.7's drawings, found when the game's stadium drawing went from `.ts` to `.art`.
+Two gaps in 0.3.7's drawings, found when the game's stadium drawing went from `.ts` to `.art`, and a leak in `art test`.
 
 - ARIA states on a drawing's parts are written out, as on HTML elements: `aria-pressed=on` gives `"true"` or `"false"`. Before, `true` gave an empty attribute and `false` removed it, which screen readers don't read as a state.
 - Inside an `svg`, `image` is SVG's picture: `image href="/logo.png" x=0 y=0 width=10 height=10`. Outside, it is the HTML image as before. Before, it was an `HTML_IN_SVG` error.
 - A root-relative `href=` in a drawing (`image`, `use`) gets the app's base path (`art build --base`), as `src=` and `href=` do on HTML elements.
+- **`art test` frees each test's app.** It imported the app as a module under a new URL for every page it opened, and Node keeps every module it imports until the process ends: a run held one copy of the app, with all its data, per test. A game with 99 tests needed more than 3.5 GB and could not test its full world. The app now runs as a script that is freed when its page is left, and the same 99 tests peak at about 1 GB. An app that needs to be a module (top-level `await`) is still imported as one.
 
 ## 0.3.7 (2026-12-17)
 

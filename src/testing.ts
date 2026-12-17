@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import vm from "node:vm";
 import type { Expr, Program, Stmt, TestDecl } from "./ast.ts";
 import { compile, type Source } from "./compile.ts";
 import { registerServerResolve } from "./server-modules.ts";
@@ -49,8 +50,14 @@ function guardFetch(stubs: Stub[]) {
   }) as typeof fetch;
 }
 
-// Each mount imports the bundle under a new URL, so the app runs again from scratch.
+// Each mount runs the bundle again, so the app starts from scratch. It is a script (an IIFE) run
+// with vm: once the page is left nothing holds it and it is freed. An ES module imported under a
+// new URL each time would stay in Node's module map for the whole run, with all the app's data
+// (a test suite of 100 tests kept 100 copies of the app).
 let mounts = 0;
+type Bundle = { script: vm.Script } | { file: string };
+// `import()` of what the bundle didn't take in (a URL) loads as in the page's module.
+const DYNAMIC_IMPORT = (vm as any).constants?.USE_MAIN_CONTEXT_DEFAULT_LOADER;
 
 // A request art test stops (the page is left or the test ends) fails with this: as in a browser
 // leaving a page, it's neither the page's error nor worth printing.
@@ -65,10 +72,10 @@ async function leave(reg: any) {
 }
 
 class Page {
-  bundle: string;
+  bundle: Bundle;
   url: string;
   reg: any;
-  constructor(bundle: string, url: string, reg: any) {
+  constructor(bundle: Bundle, url: string, reg: any) {
     this.bundle = bundle;
     this.url = url;
     this.reg = reg;
@@ -80,7 +87,8 @@ class Page {
     this.reg.register({ url: path ? new URL(path, this.url).href : this.url });
     guardFetch(this.stubs);
     document.body.innerHTML = '<div id="app"></div>';
-    await import(`${pathToFileURL(this.bundle).href}?run=${mounts++}`);
+    if ("script" in this.bundle) this.bundle.script.runInThisContext();
+    else await import(`${pathToFileURL(this.bundle.file).href}?run=${mounts++}`);
     await this.settle();
   }
   settle(ms = 30) { return new Promise((r) => setTimeout(r, ms)); }
@@ -247,12 +255,19 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
   const esbuild = await import("esbuild");
   const dir = mkdtempSync(join(tmpdir(), "art-test-"));
   const runtime = new URL("../runtime/runtime.js", import.meta.url).pathname;
-  const out = await esbuild.build({
-    stdin: { contents: r.js.replace('"./runtime.js"', JSON.stringify(runtime)) + "\nstart();\n", resolveDir: process.cwd(), loader: "js" },
-    bundle: true, format: "esm", platform: "browser", write: false, logLevel: "silent",
-  });
-  const bundle = join(dir, "app.js");
-  writeFileSync(bundle, out.outputFiles[0].text);
+  const stdin = { contents: r.js.replace('"./runtime.js"', JSON.stringify(runtime)) + "\nstart();\n", resolveDir: process.cwd(), loader: "js" as const };
+  const common = { stdin, bundle: true, platform: "browser" as const, write: false, logLevel: "silent" as const };
+  // A script, strict as a module is; an app that needs a module (top-level await) is imported as one.
+  let bundle: Bundle;
+  try {
+    const out = await esbuild.build({ ...common, format: "iife", banner: { js: '"use strict";' } });
+    const filename = join(dir, "app.js");
+    bundle = { script: new vm.Script(out.outputFiles![0].text, { filename, importModuleDynamically: DYNAMIC_IMPORT }) };
+  } catch {
+    const out = await esbuild.build({ ...common, format: "esm" });
+    bundle = { file: join(dir, "app.js") };
+    writeFileSync(bundle.file, out.outputFiles![0].text);
+  }
   const { createApi } = await import(new URL("../runtime/server.js", import.meta.url).href);
   // Next to the project, so the `use` imports of server fns resolve as they do in `art dev`.
   let fns: any = null;
