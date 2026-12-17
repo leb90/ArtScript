@@ -72,11 +72,24 @@ class Computed {
 // Effects are numbered as they're created. An effect inside a branch (an `if`, a `for` row) is
 // created while the effect that renders the branch runs, so it always has the higher number.
 let effects = 0;
+// The effect whose function is running: an effect made meanwhile (a binding in an `if` branch, a
+// `for` row, an `effect` block of a component inside them) is its child, and waits for it (flush).
+let running = null;
 class Effect {
-  constructor(fn) { this.fn = fn; this.deps = null; this.alive = true; this.id = ++effects; }
+  constructor(fn) { this.fn = fn; this.deps = null; this.alive = true; this.id = ++effects; this.parent = running; }
   mark() { queue.add(this); }
-  run() { if (this.alive) run(this, this.fn); }
+  run() {
+    if (!this.alive) return;
+    const p = running;
+    running = this;
+    try { run(this, this.fn); } finally { running = p; }
+  }
   dispose() { this.alive = false; unsub(this); }
+}
+// Whether an effect around this one (its `if`, its `for`) is due again in this flush.
+function waiting(e) {
+  for (let p = e.parent; p; p = p.parent) if (queue.has(p)) return true;
+  return false;
 }
 // A text binding is an effect with its last value as a field: no closure around the expression.
 class TextEffect extends Effect {
@@ -109,7 +122,13 @@ function flush() {
       // the value the `if` kept from them (`if p { text p.name }` with p now null). In creation
       // order, the `if` removes its branch first, and what was inside it doesn't run.
       if (list.length > 1) list.sort(byCreation);
-      for (const e of list) e.run();
+      // An effect that ran earlier in this pass can change what an `if` reads after the `if` ran
+      // (an `effect` block made before a branch that opened again later). The branch's effects
+      // then wait for the next pass, where the `if` runs first and may remove them.
+      for (const e of list) {
+        if (e.parent !== null && e.alive && waiting(e)) queue.add(e);
+        else e.run();
+      }
     }
   } finally { flushing = false; }
 }
@@ -624,19 +643,20 @@ export function $for(parent, list, render, key = (it) => it) {
 
 // `mount { ... }`: runs once the view is in the page; `cleanup { }` inside runs on unmount.
 export function $mount(fn) {
-  const o = owner;
+  const o = owner, around = running;
   let alive = true;
   onDispose(() => { alive = false; });
   queueMicrotask(() => {
     if (!alive) return;
-    const prev = owner;
+    const prev = owner, prevRunning = running;
     owner = o;
+    running = around; // an `effect` block in a branch waits for its `if`, like the branch's bindings
     // On the server, code meant for a real browser (a chart library...) just doesn't render.
     const server = () => globalThis.__artSSR || globalThis.__artStatic;
     try {
       const r = fn();
       if (server() && r && typeof r.catch === "function") r.catch(() => {});
-    } catch (e) { if (!server()) throw e; } finally { owner = prev; }
+    } catch (e) { if (!server()) throw e; } finally { owner = prev; running = prevRunning; }
   });
 }
 

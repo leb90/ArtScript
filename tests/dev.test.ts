@@ -68,3 +68,38 @@ page Home "/" {
     dev.kill();
   }
 });
+
+test("art dev: a server fn's .ts modules import each other without the extension, as the build allows (./x, ./x.js, a folder)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "art-dev-"));
+  const put = (file: string, text: string) => { mkdirSync(join(dir, file, ".."), { recursive: true }); writeFileSync(join(dir, file), text); };
+  put("src/app.art", `use "./lib/rules.ts" { score }
+
+server fn total() {
+  return score(2)
+}
+
+page Home "/" {
+  text "ok"
+}
+`);
+  put("src/lib/rules.ts", 'import { BASE } from "./base";\nimport { bonus } from "./bonus.js";\nimport { extra } from "./extra";\nexport const score = (n: number): number => n * BASE + bonus() + extra;\n');
+  put("src/lib/base.ts", "export const BASE: number = 10;\n");
+  put("src/lib/bonus.ts", "export const bonus = (): number => 5;\n");
+  put("src/lib/extra/index.ts", "export const extra: number = 1;\n");
+
+  const dev = spawn(process.execPath, [join(process.cwd(), "src/cli.ts"), "dev", "src", "--port", String(4300 + Math.floor(Math.random() * 500))], { cwd: dir });
+  let output = "";
+  dev.stdout.on("data", (c) => (output += c));
+  dev.stderr.on("data", (c) => (output += c));
+  try {
+    for (const end = Date.now() + 15_000; !/ArtScript dev → (http:\/\/localhost:\d+)/.test(output); await new Promise((r) => setTimeout(r, 50))) {
+      if (Date.now() > end || dev.exitCode !== null) throw new Error(`art dev printed:\n${output}`);
+    }
+    const url = /ArtScript dev → (http:\/\/localhost:\d+)/.exec(output)![1];
+    const res = await fetch(`${url}/api/_fn/total`, { method: "POST", headers: { "content-type": "application/json", origin: url }, body: '{"args":[]}' });
+    assert.equal(await res.json(), 26, output);
+    assert.doesNotMatch(output, /ERR_MODULE_NOT_FOUND/);
+  } finally {
+    dev.kill();
+  }
+});

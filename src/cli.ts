@@ -10,6 +10,7 @@ import { brotliCompressSync, gzipSync } from "node:zlib";
 import { analyze } from "./checker.ts";
 import { compile, parseProject, type Source } from "./compile.ts";
 import { defaultLang, htmlShell, serverEntry, vercelEntry, type ServerSchema } from "./codegen.ts";
+import { resolveLikeBundler } from "./server-modules.ts";
 import { declContexts, projectMap } from "./context.ts";
 import { diag, formatAI, formatHuman, type Diagnostic } from "./errors.ts";
 import { isLocal, moduleFiles, specifier } from "./modules.ts";
@@ -678,9 +679,9 @@ switch (cmd) {
     // Node keeps a module once imported: the server fns' local modules are imported again after a
     // change as new modules, with the import's version in their URL (packages stay as they are).
     let version = 0, serverStale = false;
-    (await import("node:module")).registerHooks?.({
+    (await import("node:module")).registerHooks({
       resolve(spec, context, next) {
-        const r = next(spec, context);
+        const r = resolveLikeBundler(spec, context, next);
         const v = /[?&]art-dev=(\d+)/.exec(context.parentURL ?? "")?.[1];
         if (!v || !context.conditions?.includes("import") || !r.url.startsWith("file:") || /\/node_modules\//.test(r.url)) return r;
         const url = r.url.replace(/[?#].*$/, "");
