@@ -40,6 +40,7 @@ export const CATALOG: Record<string, { code: string; desc: string }> = {
   // Warnings
   INSTRUCTIONS_OUTDATED: { code: "W1053", desc: "The agent instructions `art init` copied (ARTSCRIPT.md, AGENTS.md, the skill, the Cursor rule) are older than the installed @artscript/core: `npx art upgrade` refreshes them." },
   CSP_BLOCKS: { code: "W1054", desc: "An app with a server is served with a Content-Security-Policy that only allows its own origin for requests and stylesheets: a fetch to another site or a remote @import is blocked in the browser." },
+  SVG_UNNAMED: { code: "W1055", desc: "A part of a drawing with a click action has no name: screen readers, keyboard users and `click` in a test find it by its `aria-label=`." },
   MODULE_COULD_BE_ART: { code: "W1052", desc: "A local .ts/.js module only holds data and functions (no DOM or canvas, no loops, no class): it could be ArtScript, which the checker verifies." },
   AUTH_REQUIRED: { code: "E1040", desc: "`login` and `private` need an `auth` declaration." },
   DB_VALUE: { code: "E1041", desc: "In a server fn, `db.<api>` is only called (`db.<api>.list(...)`): the compiler awaits each call where it is written, so a table isn't passed around or kept in a variable." },
@@ -58,6 +59,7 @@ export const CATALOG: Record<string, { code: string; desc: string }> = {
   LAYOUT_CYCLE: { code: "E2011", desc: "A layout ends up inside itself through `layout` (Docs inside Site inside Docs)." },
   BAD_CLEANUP: { code: "E2010", desc: "`cleanup { }` only goes inside `mount { }` or `effect { }`." },
   NO_CHILDREN: { code: "E2007", desc: "This element doesn't take `{ }` children." },
+  HTML_IN_SVG: { code: "E2012", desc: "An HTML element inside an `svg`: a drawing holds SVG elements (g, rect, circle, path, text...); HTML goes next to it." },
   // art patch
   PATCH_SYNTAX: { code: "E3001", desc: "Invalid patch line: an operation was expected." },
   TARGET_NOT_FOUND: { code: "E3002", desc: "The patch path doesn't exist." },

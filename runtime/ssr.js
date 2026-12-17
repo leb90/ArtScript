@@ -92,7 +92,8 @@ class Style {
 
 class Element extends Node {
   cloneNode(deep) {
-    const e = new Element(this.tagName);
+    const e = new Element(this.$name ?? this.tagName);
+    if (this.$name) e.$name = this.$name;
     for (const [k, v] of this.attrs) e.attrs.set(k, v);
     e.$style.cssText = this.$style.cssText;
     if (deep) for (const c of this.childNodes) e.appendChild(c.cloneNode(true));
@@ -145,7 +146,7 @@ class Element extends Node {
   get style() { return this.$style; }
   set style(v) { this.$style.cssText = v; }
   html() {
-    const tag = this.tagName.toLowerCase();
+    const tag = this.$name ?? this.tagName.toLowerCase();
     const attrs = [...this.attrs];
     const css = this.$style.cssText;
     if (css) attrs.push(["style", css]);
@@ -181,6 +182,8 @@ class Document extends Node {
     this.title = "";
   }
   createElement(tag) { return new Element(tag); }
+  // SVG keeps the case of its names (`linearGradient`, `viewBox`).
+  createElementNS(ns, tag) { const e = new Element(tag); e.$name = tag; return e; }
   createTextNode(s) { return new Text(s); }
   createComment() { return new Comment(); }
   createDocumentFragment() { return new Fragment(); }

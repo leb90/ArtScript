@@ -1,7 +1,7 @@
 import type {
   ApiAccess, ApiDecl, SharedDecl, Commented, ComponentDecl, Decl, Element, Expr, Field, FnDecl, Loc, Member, ModelDecl, ObjProp, Param, Program, Prop, ServerFnDecl, Stmt, TypeRef, UseDecl, ViewNode,
 } from "./ast.ts";
-import { ELEMENTS } from "./elements.ts";
+import { ELEMENTS, SVG_ELEMENTS, SVG_IN_DRAWING, SVG_TEXT } from "./elements.ts";
 import { CompileError, diag, type Diagnostic } from "./errors.ts";
 import { lex, type Comment, type Token } from "./lexer.ts";
 import { printExpr, templatePart } from "./printer.ts";
@@ -80,6 +80,7 @@ class Parser {
   members: Member[] = []; // of the component being parsed: a member written inside its view joins them
   loops = 0; // `for` blocks of the view around the current node // `server fn` written inside a component: it's a top-level declaration
   comments: Comment[];
+  svgDepth = 0; // SVG elements around the current node: inside a drawing, `text` is SVG's
   ci = 0; // comments before index ci are attached
   constructor(toks: Token[], comments: Comment[] = []) {
     this.toks = toks;
@@ -630,8 +631,9 @@ class Parser {
 
   element(): Element {
     const tag = this.ident("a UI element, 'if' or 'for'");
-    const spec = ELEMENTS[tag.v];
     const isComponent = /^[A-Z]/.test(tag.v);
+    const svg = SVG_ELEMENTS.has(tag.v) || (this.svgDepth > 0 && SVG_IN_DRAWING.has(tag.v));
+    const spec = svg ? undefined : ELEMENTS[tag.v];
     let content: Expr | null = null;
     const props: Prop[] = [];
 
@@ -639,7 +641,7 @@ class Parser {
     // `name=` or `on:click=` / `md:cols=` (a prop, not the element's content).
     const t = (n: number) => this.toks[this.i + n];
     const propAhead = () => this.tok.t === "id" && (this.is("=", t(1)) || (this.is(":", t(1)) && t(2)?.t === "id" && this.is("=", t(3))));
-    const takesContent = !isComponent && tag.v !== "meta" && !(spec && spec.content === null);
+    const takesContent = svg ? SVG_TEXT.has(tag.v) : !isComponent && tag.v !== "meta" && !(spec && spec.content === null);
 
     // A call where an element goes (`navigate("/")`, `if me { load() }` in the view): statements
     // belong in an action, a fn or a hook.
@@ -650,6 +652,8 @@ class Parser {
       }));
     }
     if (takesContent && !atEnd() && !propAhead()) content = this.ternary();
+    // `rect "x"` in a drawing: read so the checker can say which parts take text.
+    else if (svg && (this.tok.t === "str" || this.tok.t === "tpl")) content = this.ternary();
     // `Card()` / `Card(title="x", big)`: called like a function; the parentheses and commas are dropped.
     const called = isComponent && this.is("(") && this.tok.loc.line === tag.loc.line && this.tok.loc.col === tag.loc.col + tag.v.length;
     if (called) this.next();
@@ -664,7 +668,8 @@ class Parser {
         }
         const p = this.ident("a prop (name=value) or flag");
         // `aria-expanded=open`, `data-step=2`: attribute names with dashes.
-        while ((p.v === "aria" || p.v === "data" || p.v.startsWith("aria-") || p.v.startsWith("data-")) && this.is("-") && this.tok.loc.line === p.loc.line && this.tok.loc.col === p.loc.col + p.v.length && this.peek().t === "id") {
+        // An SVG attribute can have dashes too: `stroke-width=2`, `text-anchor="middle"`.
+        while ((svg || p.v === "aria" || p.v === "data" || p.v.startsWith("aria-") || p.v.startsWith("data-")) && this.is("-") && this.tok.loc.line === p.loc.line && this.tok.loc.col === p.loc.col + p.v.length && this.peek().t === "id") {
           this.next();
           p.v += "-" + this.next().v;
         }
@@ -689,10 +694,16 @@ class Parser {
       // LLMs often write props after the action (`-> dec() disabled=x`); accept it, fmt moves them first.
       readProps();
     }
-    const children = this.is("{") ? this.viewBlock() : [];
+    if (svg) this.svgDepth++;
+    let children: ViewNode[];
+    try {
+      children = this.is("{") ? this.viewBlock() : [];
+    } finally {
+      if (svg) this.svgDepth--;
+    }
     // A prop without a value on a component (`Badge big`) is true, as a flag on an element.
     if (isComponent) for (const p of props) p.value ??= { kind: "Bool", value: true, loc: p.loc };
-    return { kind: "Element", tag: tag.v, content, props, action, children, loc: tag.loc };
+    return { kind: "Element", tag: tag.v, content, props, action, children, loc: tag.loc, ...(svg ? { svg: true } : {}) };
   }
 
   // ---------- statements ----------

@@ -109,7 +109,9 @@ class Page {
       const name = (x: HTMLElement) => `"${short(norm(x.textContent ?? ""))}"${aria(x) ? ` (aria-label "${aria(x)}")` : ""}`;
       throw new StepError(`no button "${label}"${index ? ` #${index + 1}` : ""}; buttons: ${buttons.map(name).join(", ") || "none"}${others.length ? `; other clickable elements: ${others.map((x) => `${x.tagName.toLowerCase()} ${name(x)}`).join(", ")}` : ""}`);
     }
-    b.click();
+    // A part of a drawing (SVG) has no click(): the event, as a mouse would send it.
+    if (typeof b.click === "function") b.click();
+    else (b as Element).dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
     await this.settle();
   }
   async link(label: string, index = 0) {

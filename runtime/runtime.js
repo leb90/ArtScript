@@ -263,6 +263,37 @@ export function $el(parent, tag, cls) {
   parent.appendChild(n);
   return n;
 }
+// A drawing's element (`svg`, `rect`, `text` inside an svg...): in the SVG namespace.
+const SVG_NS = "http://www.w3.org/2000/svg";
+export function $svg(parent, tag) {
+  const n = document.createElementNS(SVG_NS, tag);
+  parent.appendChild(n);
+  return n;
+}
+// An SVG attribute kept up to date: always an attribute (SVG's DOM properties are read-only
+// objects), removed when null or false. A link can't run code, as in `$attr`.
+export function $sattr(n, name, fn) {
+  let last = {};
+  effect(() => {
+    let v = fn();
+    if (name === "href" && unsafeUrl(v)) v = "#";
+    if (v === last) return;
+    last = v;
+    if (v == null || v === false) n.removeAttribute(name);
+    else n.setAttribute(name, v === true ? "" : String(v));
+  });
+}
+// A part of a drawing with a `->` action: reachable with Tab, a button for screen readers, and
+// Enter or Space click it (what a <button> does by itself).
+export function $press(n) {
+  if (n.getAttribute("tabindex") == null) n.setAttribute("tabindex", "0");
+  if (n.getAttribute("role") == null) n.setAttribute("role", "button");
+  n.addEventListener("keydown", (e) => {
+    if (e.target !== n || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    n.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+}
 // Each binding writes the DOM only when its value changed (re-running is cheap; writing isn't).
 export function $text(n, fn) {
   const e = new TextEffect(n, fn);

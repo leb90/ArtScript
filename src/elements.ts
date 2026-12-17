@@ -69,6 +69,21 @@ for (const [name, spec] of Object.entries(ELEMENTS)) {
   spec.flags = [...spec.flags, ...COMMON_FLAGS];
 }
 
+// Drawings: `svg viewBox="0 0 100 60" { rect width=100 height=60 fill="green" }`. These names are
+// SVG elements anywhere (a component can return a `g`); inside one of them `text` and `title` are
+// SVG's own too (a label in the drawing, a tooltip). They take any attribute, dashed ones included
+// (`stroke-width=2`), plus `on:` handlers, `ref=` and a `->` click action.
+export const SVG_ELEMENTS = new Set([
+  "svg", "g", "defs", "symbol", "use", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path",
+  "tspan", "textPath", "desc", "linearGradient", "radialGradient", "stop", "pattern", "clipPath", "mask", "marker",
+  "filter", "feGaussianBlur", "feOffset", "feBlend", "feColorMatrix", "feDropShadow", "feFlood", "feComposite",
+  "feMerge", "feMergeNode", "feMorphology", "feTurbulence", "feDisplacementMap", "animate", "animateTransform", "animateMotion",
+]);
+// Inside a drawing these are SVG elements; outside, ArtScript's.
+export const SVG_IN_DRAWING = new Set(["text", "title"]);
+// The SVG elements whose positional value is their text (`text "Platea" x=10 y=20`).
+export const SVG_TEXT = new Set(["text", "title", "tspan", "textPath", "desc"]);
+
 // Props whose value is a keyword (written without quotes: `align=center`).
 export const ENUM_PROPS: Record<string, string[]> = {
   align: ["start", "center", "end", "stretch"],

@@ -109,6 +109,9 @@ export type Element = {
   action: Stmt[] | null;
   children: ViewNode[];
   loc: Loc;
+  // An SVG element (`svg`, `rect`, `path`..., and `text`/`title` inside a drawing): created in the
+  // SVG namespace, with any attribute.
+  svg?: boolean;
 };
 
 export type IfView = { kind: "IfView"; cond: Expr; then: ViewNode[]; else: ViewNode[] | null; loc: Loc };

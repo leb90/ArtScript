@@ -1,6 +1,6 @@
 // Type checker: small type system, null safety and errors with fixes.
 import type { ComponentDecl, Element, Expr, FnDecl, Field, Loc, Member, ModelDecl, Program, ServerFnDecl, SharedDecl, Stmt, TestDecl, TypeRef, UseDecl, ViewNode } from "./ast.ts";
-import { META_PROPS, ANIMATIONS, BREAKPOINTS, ELEMENTS, ENUM_PROPS, HOVERS, RESPONSIVE_PROPS, TAG_ELEMENTS, TAGS } from "./elements.ts";
+import { META_PROPS, ANIMATIONS, BREAKPOINTS, ELEMENTS, ENUM_PROPS, HOVERS, RESPONSIVE_PROPS, SVG_ELEMENTS, SVG_TEXT, TAG_ELEMENTS, TAGS } from "./elements.ts";
 import { ICONS, iconName } from "./icons.ts";
 import { CATALOG, diag, suggest, type Diagnostic } from "./errors.ts";
 import { inspectModule, isLocal, moduleFiles, packageName, readText } from "./modules.ts";
@@ -279,6 +279,7 @@ class Checker {
   layoutNow = false;
   oauth: string[] = []; // providers of `auth ... with`
   slots = 0;
+  svgDepth = 0; // SVG elements around the node being checked
   importFrom = new Map<string, string>(); // imported name → module
   idFields = new Map<string, Set<string>>(); // model → fields declared as ID (assigned by the server on create)
   constructor(program: Program) {
@@ -817,6 +818,14 @@ class Checker {
 
   element(el: Element, scope: Scope) {
     if (/^[A-Z]/.test(el.tag)) return this.componentUse(el, scope);
+    if (el.svg) return this.svgElement(el, scope);
+    if (this.svgDepth > 0 && el.tag !== "slot") {
+      this.err("HTML_IN_SVG", `'${el.tag}' is an HTML element: inside an \`svg\` go SVG elements`, el.loc, {
+        expr: el.tag, expected: [...SVG_ELEMENTS].slice(0, 12).join("|") + "|text|title",
+        fixes: el.tag === "button" || el.tag === "link" ? [`a clickable part: \`g aria-label="..." -> action { ... }\``] : ["`text \"...\" x=10 y=20` for a label in the drawing", "the HTML next to the `svg`, not inside it"],
+      });
+      return;
+    }
     if (el.tag === "meta") {
       for (const p of el.props) {
         if (!META_PROPS.includes(p.name) || !p.value) {
@@ -969,6 +978,48 @@ class Checker {
     if (el.children.length) {
       if (!spec.children) this.err("NO_CHILDREN", `'${el.tag}' doesn't take children`, el.loc, { expr: el.tag, fixes: ["wrap it in `row`, `column` or `card`"] });
       this.view(el.children, scope);
+    }
+  }
+
+  // `svg`, `rect`, `path`... take any attribute; only `text`, `title`, `tspan`, `textPath` and `desc`
+  // take a value (their text).
+  svgElement(el: Element, scope: Scope) {
+    if (el.content) {
+      if (!SVG_TEXT.has(el.tag)) this.err("NO_CONTENT", `'${el.tag}' doesn't take a value: in a drawing only text, tspan, title and desc do`, el.content.loc, { expr: el.tag, fixes: [`${el.tag} ... { title ${printExpr(el.content)} }  // a tooltip`, `text ${printExpr(el.content)} x=0 y=0  // a label`] });
+      else this.infer(el.content, scope);
+    }
+    for (const p of el.props) {
+      if (p.name.startsWith("on:")) {
+        this.event(p, scope);
+        continue;
+      }
+      if (p.name.includes(":")) {
+        this.err("UNKNOWN_PROP", `a drawing's attributes don't change by screen width: it scales with its \`viewBox\``, p.loc, { expr: p.name, fixes: ['svg viewBox="0 0 400 300" class="drawing"  // and size it with CSS'] });
+        continue;
+      }
+      if (["animate", "hover", "delay", "duration", "tag", "reveal", "stagger"].includes(p.name)) {
+        this.err("UNKNOWN_PROP", `'${p.name}' is for HTML elements: a drawing moves with CSS (a class) or \`animate\`/\`animateTransform\` elements`, p.loc, { expr: p.name, fixes: [`${el.tag} class="spin" ...  // @keyframes in a style`, `${el.tag} ... { animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="4s" repeatCount="indefinite" }`] });
+        continue;
+      }
+      if (p.name === "ref" && p.value) {
+        const r = p.value.kind === "Ident" ? scope.get(p.value.name) : null;
+        if (r?.kind !== "ref") this.err("TYPE_MISMATCH", "`ref=` needs a name declared with `ref`", p.value.loc, { expr: printExpr(p.value), expected: "ref", actual: r?.kind ?? "undefined", fixes: [`ref ${p.value.kind === "Ident" ? p.value.name : "el"}`] });
+        continue;
+      }
+      if (p.value) this.infer(p.value, scope);
+    }
+    if (el.action) {
+      const s = new Scope(scope);
+      s.vars.set("event", { kind: "param", ty: ANY });
+      this.stmts(el.action, s);
+      const named = el.props.some((p) => p.name === "aria-label" || p.name === "aria-labelledby") || el.children.some((c) => c.kind === "Element" && c.tag === "title");
+      if (!named) this.warn("SVG_UNNAMED", `this clickable '${el.tag}' has no name`, el.loc, { expr: el.tag, fixes: [`${el.tag} aria-label="..." ...`] });
+    }
+    this.svgDepth++;
+    try {
+      this.view(el.children, scope);
+    } finally {
+      this.svgDepth--;
     }
   }
 

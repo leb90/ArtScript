@@ -84,6 +84,7 @@ export class LanguageServer {
     try { comps = parse(text, "x").decls.flatMap((d) => (d.kind === "Component" && !d.page ? [d.name] : [])); } catch { /* while typing */ }
     return [
       ...Object.keys(ELEMENTS).map((e) => ({ label: e, kind: 10, detail: `element (${ELEMENTS[e].html})` })),
+      { label: "svg", kind: 10, detail: "drawing (svg): rect, circle, path, g, text... inside" },
       ...comps.map((c) => ({ label: c, kind: 7, detail: "component" })),
       ...KEYWORDS.map((k) => ({ label: k, kind: 14 })),
     ];

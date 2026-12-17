@@ -686,6 +686,7 @@ class ComponentGen {
   }
 
   element(el: Element, parent: string, scope: Scope) {
+    if (el.svg) return this.svgElement(el, parent, scope);
     if (el.tag === "icon") return this.icon(el, parent, scope);
     const spec = ELEMENTS[el.tag];
     const isAttr = (name: string) => !!spec.attrs?.includes(name);
@@ -839,6 +840,52 @@ class ComponentGen {
       this.emit(`const ${inner} = $.$el(${v}, "tbody");`);
     }
     this.view(el.children, inner, scope);
+  }
+
+  // A drawing's element, in the SVG namespace: every prop is an attribute as written (`viewBox`,
+  // `stroke-width`), a literal set once and an expression kept up to date. A part with a `->` action
+  // is a button for the keyboard and screen readers too (`$press`).
+  svgElement(el: Element, parent: string, scope: Scope) {
+    const v = this.v();
+    this.emit(`const ${v} = $.$svg(${parent}, ${JSON.stringify(el.tag)});`);
+    if (this.c.members.some((m) => m.kind === "Style")) this.emit(`${v}.setAttribute("data-s", ${JSON.stringify(this.c.name)});`);
+    const handlers: Prop[] = [];
+    for (const p of el.props) {
+      if (p.name.startsWith("on:")) {
+        if (p.value) handlers.push(p);
+        continue;
+      }
+      if (p.name === "ref") {
+        if (p.value) this.emit(`${printExprName(p.value)} = ${v};`);
+        continue;
+      }
+      if (!p.value) {
+        this.emit(`${v}.setAttribute(${JSON.stringify(p.name)}, ${/^(aria|data)-/.test(p.name) ? '"true"' : '""'});`);
+        continue;
+      }
+      const lit = literal(p.value);
+      if (lit !== null && typeof lit !== "boolean" && p.name !== "href") this.emit(`${v}.setAttribute(${JSON.stringify(p.name)}, ${JSON.stringify(String(lit))});`);
+      else this.emit(`$.$sattr(${v}, ${JSON.stringify(p.name)}, () => ${this.expr(p.value, scope)});`);
+    }
+    if (el.content) {
+      const lit = literal(el.content);
+      if (lit !== null) this.emit(`${v}.textContent = ${JSON.stringify(String(lit))};`);
+      else if (el.children.length) this.emit(`$.$text(${v}.appendChild(document.createTextNode("")), () => ${this.expr(el.content, scope)});`);
+      else this.emit(`$.$text(${v}, () => ${this.expr(el.content, scope)});`);
+    }
+    for (const p of handlers) {
+      const s = scope.child();
+      s.vars.set("event", { kind: "param" });
+      const body = p.value!.kind === "Arrow" ? `${this.expr(p.value!, s)}(event)` : this.expr(p.value!, s);
+      this.emit(`$.$on(${v}, "${p.name.slice(3)}", ${exprHasAwait(p.value!) ? "async " : ""}(event) => { ${body}; });`);
+    }
+    if (el.action) {
+      this.emit(`$.$on(${v}, "click", ${hasAwait(el.action) ? "async " : ""}(event) => {`);
+      this.nested(() => this.stmts(el.action!, scope.child()));
+      this.emit("});");
+      this.emit(`$.$press(${v});`);
+    }
+    this.view(el.children, v, scope);
   }
 
   // `md:cols=3` → class a-md-cols-3 with its rule in a media query. Larger breakpoints repeat the
