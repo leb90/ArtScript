@@ -331,3 +331,65 @@ test("postgres: on Vercel without DATABASE_URL the app says what it needs", { sk
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
 });
+
+test("postgres: server helpers that use db are awaited, and their fail ends the server fn, as with SQLite", { skip }, async () => {
+  const src = `model Box {
+  id: ID
+  name: String unique
+  n: Number
+}
+
+model Log {
+  id: ID
+  box: String
+  change: Number
+  after: Number
+}
+
+api boxes: Box readonly
+api logs: Log readonly
+
+fn add(name, change) {
+  let b = db.boxes.list({ where: { name } })[0] ?? null
+  let after = (b?.n ?? 0) + change
+  if after < 0 {
+    fail("not enough in " + name)
+  }
+  if b {
+    db.boxes.update(b.id, { n: after })
+  } else {
+    db.boxes.create({ name, n: after })
+  }
+  log(name, change, after)
+  return after
+}
+
+fn log(box, change, after) {
+  db.logs.create({ box, change, after })
+}
+
+server fn move(from, to, amount) {
+  add(from, -amount)
+  return add(to, amount)
+}
+
+server fn fill(name, amount) {
+  return add(name, amount)
+}
+`;
+  const seen = await same(src, async ({ call }) => {
+    const filled = (await call("POST", "/_fn/fill", { args: ["a", 10] })).body;
+    const moved = (await call("POST", "/_fn/move", { args: ["a", "b", 4] })).body;
+    const short = await call("POST", "/_fn/move", { args: ["a", "b", 50] });
+    const boxes = (await call("GET", "/boxes")).body.map((b: any) => [b.name, b.n]).sort();
+    const logs = (await call("GET", "/logs")).body.map((l: any) => [l.box, l.change, l.after]);
+    return { filled, moved, short: [short.status, short.body?.message], boxes, logs };
+  });
+  assert.deepEqual(seen, {
+    filled: 10,
+    moved: 4,
+    short: [400, "not enough in a"],
+    boxes: [["a", 6], ["b", 4]],
+    logs: [["a", 10, 10], ["a", -4, 6], ["b", 4, 4]],
+  });
+});
