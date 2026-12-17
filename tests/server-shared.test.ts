@@ -108,3 +108,128 @@ test("a state can start from a const or a state declared in a later file", async
   ];
   assert.deepEqual(await runTests(sources), [{ name: 'test "starts"', ok: true }]);
 });
+
+// A top-level fn that uses `db` is a server helper: server fns call it (its db calls and the call
+// itself are awaited, and it gets `db`, `me`, `fail` from the server fn), and it stays out of the
+// browser bundle. Two server fns share it instead of repeating the same writes.
+const HELPER = `model Stock {
+  id: ID
+  name: String
+  qty: Number = 0
+}
+
+api stock: Stock
+
+fn ajustar(name, change) {
+  let row = db.stock.list({ where: { name } })[0] ?? null
+  let after = (row?.qty ?? 0) + change
+  if after < 0 {
+    return fail(\`No alcanza: hay \${row?.qty ?? 0}.\`)
+  }
+  if row {
+    db.stock.update(row.id, { qty: after })
+  } else {
+    db.stock.create({ name, qty: after })
+  }
+  return after
+}
+
+fn moverDos(name) {
+  ajustar(name, 1)
+  return ajustar(name, 1)
+}
+
+server fn entra(name) {
+  return ajustar(name, 5)
+}
+
+server fn sale(name) {
+  return ajustar(name, -2)
+}
+
+server fn dos(name) {
+  return moverDos(name)
+}
+
+page Home "/" {
+  data rows = api.stock.list()
+  state msg = ""
+
+  fn run(p) {
+    try {
+      msg = String(await p)
+    } catch (e) {
+      msg = e.message
+    }
+  }
+
+  button "Entra" -> run(server.entra("sobres"))
+  button "Sale" -> run(server.sale("sobres"))
+  button "Dos" -> run(server.dos("sobres"))
+  text \`queda \${msg}\`
+}
+
+test "the helper writes for both server fns" {
+  open "/"
+  click "Entra"
+  see "queda 5"
+  click "Sale"
+  see "queda 3"
+  click "Dos"
+  see "queda 5"
+  click "Sale"
+  click "Sale"
+  see "queda 1"
+  click "Sale"
+  see "No alcanza: hay 1."
+}
+`;
+
+test("a top-level fn that uses db is a server helper that server fns share", async () => {
+  assert.deepEqual(check(parse(HELPER, "a.art")).map((d) => d.msg), []);
+  const r = compile([{ file: "a.art", src: HELPER }]);
+  assert.match(r.server!.fns, /async function ajustar\(__art, name, change\) \{\n  const \{ db, me, fail, email \} = __art;/);
+  assert.match(r.server!.fns, /await db\.stock\.list/);
+  assert.match(r.server!.fns, /return \(?await ajustar\(__art, name, 5\)/);
+  assert.match(r.server!.fns, /await ajustar\(__art, name, 1\)/); // a helper calling a helper
+  assert.doesNotMatch(r.js!, /function ajustar|db\.stock/);
+  assert.deepEqual(await runTests([{ file: "app.art", src: HELPER }]), [{ name: 'test "the helper writes for both server fns"', ok: true }]);
+});
+
+test("a page that calls a server helper is told to go through a server fn", () => {
+  const src = HELPER.replace('button "Entra" -> run(server.entra("sobres"))', 'button "Entra" -> ajustar("sobres", 1)');
+  const d = check(parse(src, "a.art")).find((x) => x.expr === "ajustar");
+  assert.equal(d?.type, "SERVER_ONLY");
+  assert.equal(d?.code, "E1043");
+  assert.match(d!.msg, /'ajustar' uses 'db': it runs only on the server/);
+});
+
+test("a server helper called inside a callback isn't awaited: DB_IN_CALLBACK", () => {
+  const src = HELPER.replace("server fn dos(name) {\n  return moverDos(name)\n}", "server fn dos(name) {\n  return [name].map(n => ajustar(n, 1))\n}");
+  const d = check(parse(src, "a.art")).find((x) => x.type === "DB_IN_CALLBACK");
+  assert.match(d!.msg, /ajustar\(n, 1\)/);
+});
+
+test("a fn's own param named like a page fn doesn't keep it off the server", () => {
+  const src = `state open = false
+
+fn quien(que) {
+  open = true
+  return que
+}
+
+fn saludo(quien) {
+  return \`hola \${quien}\`
+}
+
+server fn hola(name) {
+  return saludo(name)
+}
+
+page P {
+  text "x"
+}
+`;
+  assert.deepEqual(check(parse(src, "a.art")).map((d) => d.msg), []);
+  assert.match(compile([{ file: "a.art", src }]).server!.fns, /function saludo\(quien\)/);
+});

@@ -111,9 +111,12 @@ export function generateMapped(program: Program, dev = false): { js: string; mar
   devMode = dev;
   // A name only server code uses (a Node-only package in a server fn) stays out of the browser bundle;
   // the rest are imported as written (a module may be there for its side effects).
-  const text = (kinds: string[]) => program.decls.filter((d) => kinds.includes(d.kind)).map((d) => printDecl(d)).join("\n");
+  // Server helpers (top-level fns that use `db`) only go to the server module.
+  const helpers = serverShared(program).serverOnly;
+  const isHelper = (d: Program["decls"][number]) => d.kind === "Shared" && helpers.has(d.name);
+  const text = (kinds: string[], server = false) => program.decls.filter((d) => (kinds.includes(d.kind) && !isHelper(d)) || (server && isHelper(d))).map((d) => printDecl(d)).join("\n");
   const client = text(["Component", "Shared", "Test"]);
-  const serverOnly = text(["ServerFn"]).split(/\W+/).filter((w) => w && !new RegExp(`\\b${w}\\b`).test(client)).join(" ");
+  const serverOnly = text(["ServerFn"], true).split(/\W+/).filter((w) => w && !new RegExp(`\\b${w}\\b`).test(client)).join(" ");
   const out: string[] = ['import * as $ from "./runtime.js";', ...(dev ? ['import { $inspect } from "./devtools.js";'] : []), ...importLines(program, undefined, serverOnly), "const navigate = $.navigate, notify = $.notify, setTheme = $.setTheme, theme = $.theme;", ""];
   const apis = program.decls.filter((d) => d.kind === "Api");
   // Typed REST client: one entry per `api` declaration.
@@ -121,7 +124,7 @@ export function generateMapped(program: Program, dev = false): { js: string; mar
   if (program.decls.some((d) => d.kind === "Auth")) out.push("const auth = $.$auth();", "");
   if (program.decls.some((d) => d.kind === "ServerFn")) out.push("const server = $.$server();", "");
   sharedScope = new Scope(null);
-  const shared = initOrder(program, program.decls.filter((d) => d.kind === "Shared"));
+  const shared = initOrder(program, program.decls.filter((d): d is SharedDecl => d.kind === "Shared" && !helpers.has(d.name)));
   if (shared.length) {
     const g = new ComponentGen({ kind: "Component", page: false, name: "(shared)", path: null, params: [], members: [], view: [], loc: shared[0].loc });
     g.ind = 0;
@@ -244,11 +247,17 @@ const isDbCall = (e: Expr): e is Expr & { kind: "Call" } =>
 // The tables answer with promises (Postgres answers over the network): every `db` call in a server
 // fn's own body is awaited, so `db.users.count() > 0` reads as written. A callback's body is left
 // as it is: it can't wait (the checker asks for a loop there, or an `await` written by hand).
-function awaitDbExpr(e: Expr): Expr {
-  const x = awaitDbExpr;
+// A call to a server helper (`helpers`) is awaited too, and gets the server fn's context first:
+// `addStock(id, 1)` → `await addStock(__art, id, 1)`.
+const CTX = "__art";
+function awaitDbExpr(e: Expr, helpers: Set<string> = new Set()): Expr {
+  const x = (y: Expr) => awaitDbExpr(y, helpers);
   switch (e.kind) {
     case "Call": {
       const call = { ...e, callee: x(e.callee), args: e.args.map(x) };
+      if (e.callee.kind === "Ident" && helpers.has(e.callee.name)) {
+        return { kind: "Unary", op: "await", arg: { ...call, args: [{ kind: "Ident", name: CTX, loc: e.loc }, ...call.args] }, loc: e.loc };
+      }
       return isDbCall(e) ? { kind: "Unary", op: "await", arg: call, loc: e.loc } : call;
     }
     case "Unary":
@@ -267,29 +276,38 @@ function awaitDbExpr(e: Expr): Expr {
   }
 }
 
-function awaitDb(list: Stmt[]): Stmt[] {
-  const x = awaitDbExpr;
+function awaitDb(list: Stmt[], helpers: Set<string> = new Set()): Stmt[] {
+  const x = (e: Expr) => awaitDbExpr(e, helpers);
+  const b = (l: Stmt[]) => awaitDb(l, helpers);
   return list.map((s): Stmt => {
     switch (s.kind) {
       case "ExprStmt": return { ...s, expr: x(s.expr) };
       case "Let": return { ...s, init: x(s.init) };
       case "Return": return { ...s, value: s.value && x(s.value) };
       case "Throw": return { ...s, value: x(s.value) };
-      case "If": return { ...s, cond: x(s.cond), then: awaitDb(s.then), else: s.else && awaitDb(s.else) };
-      case "Try": return { ...s, body: awaitDb(s.body), handler: awaitDb(s.handler), ...(s.finally ? { finally: awaitDb(s.finally) } : {}) };
-      case "While": return { ...s, cond: x(s.cond), body: awaitDb(s.body) };
-      case "For": return { ...s, list: x(s.list), body: awaitDb(s.body) };
-      case "Loop": return { ...s, init: x(s.init), cond: x(s.cond), update: x(s.update), body: awaitDb(s.body) };
+      case "If": return { ...s, cond: x(s.cond), then: b(s.then), else: s.else && b(s.else) };
+      case "Try": return { ...s, body: b(s.body), handler: b(s.handler), ...(s.finally ? { finally: b(s.finally) } : {}) };
+      case "While": return { ...s, cond: x(s.cond), body: b(s.body) };
+      case "For": return { ...s, list: x(s.list), body: b(s.body) };
+      case "Loop": return { ...s, init: x(s.init), cond: x(s.cond), update: x(s.update), body: b(s.body) };
       default: return s;
     }
   });
+}
+
+// Whether a body calls one of the server helpers (then it needs its context as a whole).
+function callsHelper(body: Stmt[], helpers: Set<string>): boolean {
+  if (!helpers.size) return false;
+  const names = new Set<string>();
+  walkIdents(body, names);
+  return [...names].some((n) => helpers.has(n));
 }
 
 // Each server fn becomes `async name({ db, me, fail }, ...params)`.
 function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
   const host: ComponentDecl = { kind: "Component", page: false, name: "server", path: null, params: [], members: [], view: [], loc: { file: "", line: 0, col: 0 } };
   // Top-level fns and consts the server fns use (and what those use), when they don't touch the page.
-  const { safe, uses } = serverShared(program);
+  const { safe, uses, serverOnly } = serverShared(program);
   const needed = new Set<string>();
   const want = (names: Iterable<string>) => { for (const n of names) if (safe.has(n) && !needed.has(n)) { needed.add(n); want(uses.get(n)!); } };
   for (const f of fns) { const names = new Set<string>(); walkIdents(f.body, names); for (const d of f.defaults ?? []) if (d) walkIdents(d, names); want(names); }
@@ -314,10 +332,19 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
     const g = new ComponentGen(host);
     g.ind = 1;
     const scope = new Scope(null);
+    const helper = serverOnly.has(n);
+    // A server helper gets the server fn's context first (`__art`) and takes `db`, `me`, `fail` and
+    // `email` from it, like a server fn; its db calls and helper calls are awaited.
+    if (helper) for (const name of [CTX, "db", "me", "fail", "email"]) scope.vars.set(name, { kind: "param" });
     for (const p of m.params.flatMap(boundNames)) scope.vars.set(p, { kind: "param" });
-    g.stmts(m.body, scope);
+    const body = helper ? awaitDb(m.body, serverOnly) : m.body;
+    g.stmts(body, scope);
     const ps = m.params.map((p, i) => (m.defaults?.[i] ? `${p} = ${g.expr(m.defaults[i]!, scope)}` : p));
-    sharedCode.push(`${hasAwait(m.body) ? "async " : ""}function ${n}(${ps.join(", ")}) {`, ...g.lines, "}");
+    if (helper) {
+      const own = new Set(m.params.flatMap(boundNames));
+      const ctx = ["db", "me", "fail", "email"].filter((x) => !own.has(x)).join(", ");
+      sharedCode.push(`async function ${n}(${[CTX, ...ps].join(", ")}) {`, `  const { ${ctx} } = ${CTX};`, ...g.lines, "}");
+    } else sharedCode.push(`${hasAwait(m.body) ? "async " : ""}function ${n}(${ps.join(", ")}) {`, ...g.lines, "}");
   }
   // Server fns import only the `use` names they (and that shared code) mention: client-only
   // libraries stay out.
@@ -327,8 +354,8 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
     const g = new ComponentGen(host);
     g.ind = 2;
     const scope = new Scope(null);
-    for (const name of ["db", "me", "fail", "email", ...f.params.flatMap(boundNames)]) scope.vars.set(name, { kind: "param" });
-    g.stmts(awaitDb(f.body), scope);
+    for (const name of [CTX, "db", "me", "fail", "email", ...f.params.flatMap(boundNames)]) scope.vars.set(name, { kind: "param" });
+    g.stmts(awaitDb(f.body, serverOnly), scope);
     return { g, scope };
   };
   const jobs = fns.filter((f) => f.every);
@@ -336,19 +363,23 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
     const g = new ComponentGen(host);
     g.ind = 2;
     const scope = new Scope(null);
-    for (const name of ["db", "me", "fail", "email", ...f.params.flatMap(boundNames)]) scope.vars.set(name, { kind: "param" });
-    g.stmts(awaitDb(f.body), scope);
+    for (const name of [CTX, "db", "me", "fail", "email", ...f.params.flatMap(boundNames)]) scope.vars.set(name, { kind: "param" });
+    g.stmts(awaitDb(f.body, serverOnly), scope);
     // A parameter named like one of them (`server fn invite(email)`) hides it, as in JavaScript.
     const own = new Set(f.params.flatMap(boundNames));
     const ctx = ["db", "me", "fail", "email"].filter((n) => !own.has(n)).join(", ");
-    out.push(`  async ${f.name}({ ${ctx} }${f.params.map((p, i) => `, ${p}${f.defaults?.[i] ? ` = ${g.expr(f.defaults[i]!, scope)}` : ""}`).join("")}) {`, ...g.lines, "  },");
+    const params = f.params.map((p, i) => `, ${p}${f.defaults?.[i] ? ` = ${g.expr(f.defaults[i]!, scope)}` : ""}`).join("");
+    // One that calls a server helper keeps its context whole, to hand it on.
+    if (callsHelper(f.body, serverOnly)) out.push(`  async ${f.name}(${CTX}${params}) {`, `    const { ${ctx} } = ${CTX};`, ...g.lines, "  },");
+    else out.push(`  async ${f.name}({ ${ctx} }${params}) {`, ...g.lines, "  },");
   }
   out.push("};");
   // Scheduled jobs: { name: { every: ms, run } }.
   out.push("export const jobs = {");
   for (const f of jobs) {
     const { g } = body(f);
-    out.push(`  ${f.name}: { every: ${everyMs(f.every!)}, async run({ db, fail, email }) {`, ...g.lines, "  } },");
+    if (callsHelper(f.body, serverOnly)) out.push(`  ${f.name}: { every: ${everyMs(f.every!)}, async run(${CTX}) {`, `    const { db, fail, email } = ${CTX};`, ...g.lines, "  } },");
+    else out.push(`  ${f.name}: { every: ${everyMs(f.every!)}, async run({ db, fail, email }) {`, ...g.lines, "  } },");
   }
   out.push("};");
   return out.join("\n");

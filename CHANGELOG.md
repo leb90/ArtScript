@@ -2,6 +2,14 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.3 (2026-12-16)
+
+From the shop app on Vercel and Postgres.
+
+- **Server helpers.** A top-level `fn` that uses `db` (directly or through another fn) is a server helper: server fns and jobs call it as a plain fn, with the same `db`, `me`, `fail` and `email`, and the compiler awaits the call and the helper's own `db` calls. The same write (a balance, a stock movement) used to be copied into every server fn that made it: a top-level fn with `db` was `UNDEFINED_NAME` (E1001), and passing `db` to it was `DB_VALUE` (E1041). A page or component that calls a helper gets `SERVER_ONLY` (E1043), with the fix: call a server fn that calls it. A helper called inside a callback is `DB_IN_CALLBACK`, as a `db` call is. A `fail()` in a helper ends the server fn that called it.
+- A parameter or `let` with the same name as a page's fn no longer stops a top-level fn from running on the server: `fn label(quien) { ... }` was said to read the client fn `quien`, and a server fn that called it failed `art check`.
+- The default Content-Security-Policy allows WebAssembly (`'wasm-unsafe-eval'`), still not `eval`: a library that compiles WebAssembly (a barcode reader, a PDF tool) failed in production with "WebAssembly.instantiate(): Refused to compile", while `art dev` ran it. Serve its `.wasm` from `public/`.
+
 ## 0.3.2 (2026-12-16)
 
 Bugs found by two apps built on 0.3 (a game and a shop app on Vercel and Postgres).
