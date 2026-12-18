@@ -293,6 +293,123 @@ test "the next one runs" {
   }
 });
 
+test("art test: leaving a page that never stops asking (it starts again when it's stopped) ends", async () => {
+  const { spawn } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createServer } = await import("node:http");
+  const own = createServer((req, res) => void setTimeout(() => res.writeHead(200, { "content-type": "application/json" }).end("[]"), 20));
+  await new Promise<void>((ok) => own.listen(0, ok));
+  const dir = mkdtempSync(join(tmpdir(), "art-poll-"));
+  writeFileSync(join(dir, "app.art"), `model Item {
+  id: ID
+}
+
+api items: Item
+
+page P "/" {
+  mount {
+    let ask = () => {
+      fetch("/api/items").catch(() => null).then(() => setTimeout(ask, 5))
+    }
+    ask()
+  }
+
+  text "here"
+}
+
+test "one" {
+  open "/"
+  see "here"
+  open "/"
+  see "here"
+}
+
+test "two" {
+  open "/"
+  see "here"
+}
+`);
+  const run = spawn(process.execPath, ["src/cli.ts", "test", dir, "--api", `http://localhost:${(own.address() as any).port}`]);
+  let output = "";
+  run.stdout.on("data", (c) => (output += c));
+  run.stderr.on("data", (c) => (output += c));
+  const stuck = setTimeout(() => run.kill(), 30_000);
+  const code = await new Promise((done) => run.on("exit", done));
+  clearTimeout(stuck);
+  own.close();
+  assert.match(output, /2 passed/, output);
+  assert.equal(code, 0);
+});
+
+test("art test: the page finds the app's public/ files, and its hooks answer", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, resolve } = await import("node:path");
+  const PAGE = `page P "/" {
+  state word = "..."
+  state missing = 0
+
+  mount {
+    let r = await fetch("/words/en.json")
+    word = (await r.json()).hello
+    missing = (await fetch("/words/../../src/app.art")).status
+  }
+
+  text word
+  text missing
+}
+
+test "reads a public file" {
+  open "/"
+  see "Hi there"
+  see "404"
+}
+`;
+  const HOOK = `model Item {
+  id: ID
+  name: String
+}
+
+api items: Item
+
+server hook add(req) {
+  db.items.create({ name: req.text })
+}
+
+page Q "/q" {
+  data items = api.items.list()
+
+  fn call() {
+    await fetch("/api/_hook/add", { method: "POST", body: "from outside" })
+    items.reload()
+  }
+
+  button "Call" -> call()
+  for i in items {
+    text i.name
+  }
+}
+
+test "a hook" {
+  open "/q"
+  click "Call"
+  see "from outside"
+}
+`;
+  for (const [src, n] of [[PAGE, 1], [PAGE + "\n" + HOOK, 2]] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "art-public-"));
+    mkdirSync(join(dir, "src"));
+    mkdirSync(join(dir, "public", "words"), { recursive: true });
+    writeFileSync(join(dir, "src", "app.art"), src);
+    writeFileSync(join(dir, "public", "words", "en.json"), '{"hello":"Hi there"}');
+    const run = spawnSync(process.execPath, [resolve("src/cli.ts"), "test", "src"], { cwd: dir, encoding: "utf8", timeout: 30_000 });
+    assert.match(run.stdout, new RegExp(`${n} passed, 0 failed`), run.stdout + run.stderr);
+  }
+});
+
 test("art test: requests to other sites need a respond step; labels match with Intl's no-break space", async () => {
   const app = `page Home "/" {
   state sent = ""

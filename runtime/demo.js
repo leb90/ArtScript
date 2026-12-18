@@ -362,6 +362,7 @@ export function installDemo(schema, fns = {}, jobs = {}, base = "") {
   // most), so a visitor coming back sees its work on the first screen.
   const due = [];
   for (const [name, job] of Object.entries(jobs)) {
+    if (job.hook) continue; // nobody can call a browser
     store.jobs[name] ??= Date.now();
     let running = false;
     const tick = async () => {

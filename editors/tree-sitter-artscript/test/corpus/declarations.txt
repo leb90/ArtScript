@@ -301,3 +301,40 @@ const PRICES = [
         (pair
           (property_identifier)
           (number))))))
+
+====================
+Server hook and quiet server fn
+====================
+
+server hook paid(req) {
+  fail("no", 401)
+}
+
+server fn ping(id) quiet {
+  return id
+}
+
+---
+
+(source_file
+  (server_hook
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)))
+    (block
+      (expression_statement
+        (call
+          (identifier)
+          (arguments
+            (string
+              (string_content))
+            (number))))))
+  (server_function
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)))
+    (block
+      (return_statement
+        (identifier)))))

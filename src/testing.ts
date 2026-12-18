@@ -1,16 +1,18 @@
 // `art test`: runs the `test "..." { ... }` blocks of a project in a simulated browser (happy-dom,
 // an optional dependency) against a real server when the app has apis. Each test starts from a
 // fresh database. Steps use what a person sees: texts, buttons, placeholders, labels, links.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import type { Expr, Program, Stmt, TestDecl } from "./ast.ts";
 import { compile, type Source } from "./compile.ts";
 import { registerServerResolve } from "./server-modules.ts";
+// @ts-ignore: runtime is plain JS
+import { TYPES } from "../runtime/mime.js";
 
 export class StepError extends Error {}
 
@@ -64,10 +66,15 @@ const DYNAMIC_IMPORT = (vm as any).constants?.USE_MAIN_CONTEXT_DEFAULT_LOADER;
 const stopped = (e: unknown) => /The operation was aborted/.test(String((e as Error)?.message ?? e));
 
 // Leaves the current page: what's still running stops while the DOM is there (once it's gone,
-// its code would fail), then the page goes.
+// its code would fail), then the page goes. `abort` settles when nothing runs, and what it stops
+// can start again (the live connection retries): it's stopped again until nothing is left.
 async function leave(reg: any) {
   if (!reg.isRegistered) return;
-  await (globalThis as any).happyDOM?.abort?.();
+  const dom = (globalThis as any).happyDOM;
+  for (let i = 0; dom?.abort && i < 10; i++) {
+    const idle = await Promise.race([dom.abort().then(() => true), new Promise((r) => setTimeout(r, 30, false))]);
+    if (idle) break;
+  }
   await reg.unregister();
 }
 
@@ -216,8 +223,18 @@ export type TestResult = { name: string; ok: boolean; error?: string; skipped?: 
 // `api`: the app's own server (`art test --api http://localhost:8787`): the page's `/api/...`
 // requests go there, from the page's own origin so its cookies work, and the tests see that
 // server's answers. `reset`: a path of it that gets a POST before each test (a clean database).
-// `grep`: only the tests whose name has this text (any case) run.
-export type TestOptions = { api?: string; reset?: string; grep?: string };
+// `grep`: only the tests whose name has this text (any case) run. `public`: the app's folder of
+// static files, which the page finds at `/` as in `art dev`.
+export type TestOptions = { api?: string; reset?: string; grep?: string; public?: string };
+
+// A file of the app's `public/`, or 404.
+function sendPublic(req: IncomingMessage, res: ServerResponse, dir: string | undefined) {
+  const base = dir && resolve(dir);
+  let file = null;
+  try { file = base && resolve(base, "." + decodeURIComponent((req.url ?? "/").split("?")[0])); } catch { /* a malformed escape */ }
+  if (!base || !file || !file.startsWith(base + sep) || !statSync(file, { throwIfNoEntry: false })?.isFile()) return void res.writeHead(404).end();
+  res.writeHead(200, { "content-type": (TYPES as Record<string, string>)[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+}
 
 // Forwards a request to `target` as is (method, headers, body) and its answer back. The Host stays
 // the page's, so the server's same-site checks (Origin or Referer against Host) see one site.
@@ -317,18 +334,21 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
       }
       server = createServer((req, res) => {
         if ((req.url ?? "").startsWith("/api/")) forward(req, res, target);
-        else res.writeHead(404).end();
+        else sendPublic(req, res, options.public);
       });
-      await new Promise<void>((ok) => server!.listen(0, ok));
-      url = `http://localhost:${(server.address() as AddressInfo).port}/`;
     } else if (r.server) {
       // Always a fresh SQLite database: a DATABASE_URL in the environment is the app's real data.
-      const api = await createApi(r.server, mkdtempSync(join(dir, "data-")), fns.fns, {}, { databaseUrl: "" });
-      server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
+      // Its hooks answer; its scheduled jobs don't run in the middle of a test.
+      const hooks = Object.fromEntries(Object.entries(fns.jobs ?? {}).filter(([, j]) => (j as { hook?: true }).hook));
+      const api = await createApi(r.server, mkdtempSync(join(dir, "data-")), fns.fns, hooks, { databaseUrl: "" });
+      server = createServer(async (req, res) => { if (!(await api(req, res))) sendPublic(req, res, options.public); });
       server.on("upgrade", (req, socket, head) => { if (!api.upgrade?.(req, socket, head)) socket.destroy(); });
       stopApi = () => api.stop?.();
-      await new Promise<void>((ok) => server!.listen(0, ok));
-      url = `http://localhost:${(server.address() as AddressInfo).port}/`;
+    } else if (options.public && statSync(options.public, { throwIfNoEntry: false })) server = createServer((req, res) => sendPublic(req, res, options.public));
+    if (server) {
+      const own = server;
+      await new Promise<void>((ok) => own.listen(0, ok));
+      url = `http://localhost:${(own.address() as AddressInfo).port}/`;
     }
     const page = new Page(bundle, url, reg);
     let error: string | null = null;

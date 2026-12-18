@@ -47,6 +47,46 @@ test("server job: syntax, checks, and it runs on its interval", async () => {
   api.stop();
 });
 
+test("server hook: another service calls it, with no session and in its own format", async () => {
+  const src = `model Payment {
+  id: ID
+  ref: String
+}
+
+api payments: Payment
+
+server hook paid(req) {
+  if req.query.challenge {
+    return req.query.challenge
+  }
+  if req.headers["x-signature"] != "ok" {
+    fail("bad signature", 401)
+  }
+  db.payments.create({ ref: req.method + " " + (req.body?.ref ?? "-") + " " + req.text.length })
+}
+`;
+  assert.equal(printProgram(parse(src, "t")), src);
+  assert.deepEqual(types(src), []);
+  assert.deepEqual(types(src.replace("paid(req)", "paid(req, other)")), ["TYPE_MISMATCH"]);
+  // The page doesn't call it, and there is no `me` in it.
+  assert.deepEqual(types(src + 'page P {\n  button "x" -> server.paid({})\n}\n'), ["UNDEFINED_NAME"]);
+
+  const { base } = await start(src, async (code) => import(`data:text/javascript,${encodeURIComponent(code)}`));
+  const list = async () => (await (await fetch(`${base}/payments`)).json()).map((p: { ref: string }) => p.ref);
+  const headers = { "x-signature": "ok" };
+  const ok = await fetch(`${base}/_hook/paid`, { method: "POST", headers: { ...headers, "content-type": "application/json; charset=utf-8" }, body: '{"ref":"a"}' });
+  assert.deepEqual([ok.status, await ok.json()], [200, { ok: true }]);
+  await fetch(`${base}/_hook/paid`, { method: "POST", headers: { ...headers, "content-type": "application/x-www-form-urlencoded" }, body: "ref=b+c&x=1" });
+  await fetch(`${base}/_hook/paid`, { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "not json" });
+  assert.deepEqual((await list()).sort(), ["POST - 8", "POST a 11", "POST b c 11"]);
+  const bad = await fetch(`${base}/_hook/paid`, { method: "POST", body: "{}" });
+  assert.deepEqual([bad.status, (await bad.json()).message], [401, "bad signature"]);
+  const check = await fetch(`${base}/_hook/paid?challenge=abc`);
+  assert.deepEqual([check.status, await check.text(), check.headers.get("content-type")], [200, "abc", "text/plain; charset=utf-8"]);
+  assert.equal((await fetch(`${base}/_hook/other`, { method: "POST" })).status, 404);
+  assert.equal((await fetch(`${base}/_fn/paid`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 404);
+});
+
 const AUTH = "model User {\n  id: ID\n  email: Email\n  password: String\n}\n\napi users: User\n\nauth users\n";
 
 test("sessions: expire on the server, log out everywhere, end on a password change", async () => {

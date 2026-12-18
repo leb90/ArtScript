@@ -10,7 +10,7 @@ Creates a project: `src/app.art`, `public/`, the spec for your agent (`ARTSCRIPT
 
 ### `art dev [path] [--port 3000]`
 
-The development server: compiles on every save (of the `.art` and `.css` files, and of the `.ts`/`.js` modules the app and its server fns import, with what those import) and reloads the page, serves the api with a local database in `.art/data/`, and prints emails instead of sending them.
+The development server: compiles on every save (of the `.art` and `.css` files, and of the `.ts`/`.js` modules the app and its server fns import, with what those import) and reloads the page, serves the api with a local database in `.art/data/` (or `ART_DATA_DIR`), and prints emails instead of sending them.
 
 Dev tools: press Alt+A in the page (or click the "art" badge at the bottom right) for a panel with every mounted component and its props, states, computed and data, live. Click a state's value to change it; what each update writes to the page flashes. From the console, or for an agent driving the browser, `__art.snapshot()` returns the same as plain objects. None of this is in the production build.
 

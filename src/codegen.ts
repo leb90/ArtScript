@@ -122,7 +122,9 @@ export function generateMapped(program: Program, dev = false): { js: string; mar
   // Typed REST client: one entry per `api` declaration.
   if (apis.length) out.push(`const api = { ${apis.map((a) => `${a.name}: $.$api(${JSON.stringify(a.name)})`).join(", ")} };`, "");
   if (program.decls.some((d) => d.kind === "Auth")) out.push("const auth = $.$auth();", "");
-  if (program.decls.some((d) => d.kind === "ServerFn")) out.push("const server = $.$server();", "");
+  const serverFns = program.decls.filter((d) => d.kind === "ServerFn");
+  const quiet = serverFns.filter((d) => d.quiet).map((d) => d.name);
+  if (serverFns.length) out.push(`const server = $.$server(${quiet.length ? JSON.stringify(quiet) : ""});`, "");
   sharedScope = new Scope(null);
   const shared = initOrder(program, program.decls.filter((d): d is SharedDecl => d.kind === "Shared" && !helpers.has(d.name)));
   if (shared.length) {
@@ -358,8 +360,8 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
     g.stmts(awaitDb(f.body, serverOnly), scope);
     return { g, scope };
   };
-  const jobs = fns.filter((f) => f.every);
-  for (const f of fns.filter((x) => !x.every)) {
+  const jobs = fns.filter((f) => f.every || f.hook);
+  for (const f of fns.filter((x) => !x.every && !x.hook)) {
     const g = new ComponentGen(host);
     g.ind = 2;
     const scope = new Scope(null);
@@ -374,12 +376,17 @@ function serverFnsModule(program: Program, fns: ServerFnDecl[]): string {
     else out.push(`  async ${f.name}({ ${ctx} }${params}) {`, ...g.lines, "  },");
   }
   out.push("};");
-  // Scheduled jobs: { name: { every: ms, run } }.
+  // What the page doesn't call: scheduled jobs ({ name: { every: ms, run } }) and hooks ({ name:
+  // { hook: true, run } }, which get the request).
   out.push("export const jobs = {");
   for (const f of jobs) {
-    const { g } = body(f);
-    if (callsHelper(f.body, serverOnly)) out.push(`  ${f.name}: { every: ${everyMs(f.every!)}, async run(${CTX}) {`, `    const { db, fail, email } = ${CTX};`, ...g.lines, "  } },");
-    else out.push(`  ${f.name}: { every: ${everyMs(f.every!)}, async run({ db, fail, email }) {`, ...g.lines, "  } },");
+    const { g, scope } = body(f);
+    const own = new Set(f.params.flatMap(boundNames));
+    const ctx = ["db", "fail", "email"].filter((n) => !own.has(n)).join(", ");
+    const how = f.every ? `every: ${everyMs(f.every)}` : "hook: true";
+    const params = f.params.map((p, i) => `, ${p}${f.defaults?.[i] ? ` = ${g.expr(f.defaults[i]!, scope)}` : ""}`).join("");
+    if (callsHelper(f.body, serverOnly)) out.push(`  ${f.name}: { ${how}, async run(${CTX}${params}) {`, `    const { ${ctx} } = ${CTX};`, ...g.lines, "  } },");
+    else out.push(`  ${f.name}: { ${how}, async run({ ${ctx} }${params}) {`, ...g.lines, "  } },");
   }
   out.push("};");
   return out.join("\n");

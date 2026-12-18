@@ -165,5 +165,14 @@
       "}"
     ],
     "description": "A scheduled server job"
+  },
+  "hook": {
+    "prefix": "hook",
+    "body": [
+      "hook ${1:name}(req) {",
+      "  $0",
+      "}"
+    ],
+    "description": "A webhook: /api/_hook/<name>, after `server`"
   }
 }

@@ -2,6 +2,20 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.9 (2026-12-18)
+
+What a game with accounts, payments and two languages still needed from the framework, and two security fixes in accounts.
+
+- **Security: an email proves who owns an account.** Somebody could sign up with another person's email and a password, and keep that password after the owner signed in with Google. Now the first sign-in with Google or GitHub to an account whose email nobody had proven replaces its password and ends its sessions, and the app is told with `?auth=linked`. Accounts with `verified`, or that opened a link mailed to them, keep their password. Accounts that Google created before 0.3.9 have no proof stored: their next sign-in ends their other sessions once.
+- **Security: only the emailed link verifies an email.** A signed-in user could send `verified: true` for their own account with `api.users.update`. It's a 403 now. Changing the email sets `verified` back to false, sends a link to the new address, and the links mailed to the old one stop working.
+- **Signing in with Google or GitHub comes back to the app whatever happens.** Saying no on Google's page left the person looking at a JSON error. They come back with `?auth=cancelled`, `?auth=expired` or `?auth=failed`, and the reason of a failure goes to the server's log. `auth.loginWith("google", "/checkout")` comes back to that path (one of the app's own, never another site).
+- **`server hook paid(req) { ... }`**: a webhook, at `/api/_hook/paid`. Other services couldn't call a `server fn`: it takes only the page's own JSON. `req` has `method`, `headers`, `query`, `body` (JSON or a form) and `text` (the raw body, to check a signature). It answers what it returns, or `{"ok":true}`.
+- **`server fn ping(id) quiet { ... }`**: a call from an action that doesn't reload the page's `data`. A page that says "still here" every few seconds reloaded everything each time.
+- `art dev` takes `PORT` and `ART_DATA_DIR` from the environment, as the built server does.
+- `art test`: leaving a page that never stops asking (a `live` connection that reconnects, a page that polls) could hang the run for good. What it stops is stopped again until nothing starts, for 0.3 s at most.
+- `art test`: the page finds the files of `public/`, and the app's hooks answer.
+- The tables are set up again once on the first start of 0.3.9 (a new `_proven` table).
+
 ## 0.3.8 (2026-12-17)
 
 Two gaps in 0.3.7's drawings, found when the game's stadium drawing went from `.ts` to `.art`, and a leak in `art test`.

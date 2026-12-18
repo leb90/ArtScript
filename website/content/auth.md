@@ -108,6 +108,26 @@ button "Continue with Google" -> auth.loginWith("google")
 
 Set `ART_GOOGLE_ID` and `ART_GOOGLE_SECRET` (or `ART_GITHUB_ID` and `ART_GITHUB_SECRET`). Only emails the provider has verified are accepted; a first sign-in creates the account.
 
+They come back to the home page, or to the path you give: `auth.loginWith("google", "/checkout")`. If they don't sign in, that path gets `?auth=`:
+
+| `query.auth` | What happened |
+|---|---|
+| `cancelled` | They said no on the provider's page. |
+| `expired` | The trip took more than ten minutes, or started in another browser. |
+| `failed` | The provider answered something else (the reason is in the server's log). |
+| `linked` | They are signed in, and the account already existed with a password nobody had proven to be theirs: that password and its other sessions stopped working. |
+
+```art
+page Login "/login" {
+  if query.auth == "cancelled" {
+    text "You didn't sign in. Try again or use your email." muted
+  }
+  button "Continue with Google" -> auth.loginWith("google", "/")
+}
+```
+
+The last one is for an email that somebody typed at sign-up and never confirmed. It may have been another person, waiting for the owner to arrive, so the account becomes the owner's alone. An account with `verified`, or that has used a link mailed to it, keeps its password.
+
 ## Password reset
 
 `auth.requestReset(email)` emails a single-use link to `/reset-password?token=...`, valid for an hour. That page calls `auth.resetPassword`:
@@ -130,7 +150,7 @@ A reset ends every other session of the account.
 
 ## Email verification
 
-Add `verified: Bool` to the accounts model. Sign-up then emails a link to `/verify-email?token=...`; the page calls `auth.verifyEmail(query.token)`. New accounts always start unverified.
+Add `verified: Bool` to the accounts model. Sign-up then emails a link to `/verify-email?token=...`; the page calls `auth.verifyEmail(query.token)`. New accounts always start unverified, only that link (or an admin) verifies them, and changing the email starts over: the account goes back to unverified and a link is sent to the new address.
 
 ## Sending email
 

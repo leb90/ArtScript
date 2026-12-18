@@ -796,15 +796,18 @@ export function $auth() {
     requestReset: (email) => request("POST", "_auth/reset-request", { email }),
     resetPassword: (token, password) => request("POST", "_auth/reset", { token, password }).then(bump),
     verifyEmail: (token) => request("POST", "_auth/verify", { token }).then(bump),
-    // Leaves the page for the provider, which sends the user back signed in.
-    loginWith: (provider) => { location.href = `${apiBase}/api/_auth/oauth/${provider}`; },
+    // Leaves the page for the provider, which sends the user back signed in: to `to` (a path of
+    // the app), or to the home page. If it doesn't sign them in, the path gets `?auth=cancelled`
+    // (they said no), `?auth=expired` or `?auth=failed`.
+    loginWith: (provider, to = "/") => { location.href = `${apiBase}/api/_auth/oauth/${provider}?to=${encodeURIComponent(base + to)}`; },
     me: () => { dataVersion.v; liveRead(null); return request("GET", "_auth/me"); },
   };
 }
 
 // `server.<fn>(...args)`: calls a `server fn`. Inside `data` it's a tracked read; from an action
-// it may write, so it bumps the data version when it resolves.
-export function $server() {
+// it may write, so it bumps the data version when it resolves (`quiet`: the names of the server fns
+// that don't).
+export function $server(quiet = []) {
   return new Proxy({}, {
     get: (_, fn) => (...args) => {
       const reading = listener !== null;
@@ -816,7 +819,7 @@ export function $server() {
       if (spec) sink.push(spec);
       const p = request("POST", `_fn/${String(fn)}`, { args }, reading, meta);
       if (spec) p.then(() => { spec.fn = typeof meta.reads === "string" ? meta.reads.split(",").filter(Boolean) : undefined; liveSend(sink.key, sink); }, () => {});
-      return reading ? p : p.then(bump);
+      return reading || quiet.includes(fn) ? p : p.then(bump);
     },
   });
 }

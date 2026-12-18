@@ -54,6 +54,8 @@ One step per line:
 
 Steps wait for the page to settle (pending api calls, re-renders) before the next one, so there are no sleeps or retries to write. An error the page doesn't catch (a failed request in an event handler without `try`) fails the test with `the page threw: ...`.
 
+The page finds your app's api (a `server hook` included) and the files in `public/`, as in `art dev`; scheduled jobs don't run.
+
 A test never reaches another site: a form that emails through a service would send mail on every run. A request to another origin fails, and the error says which `respond` step to add. Requests to the app's own api go to the test's server as usual.
 
 A label written by `Intl` (`10,00 €` has a no-break space) matches the same text typed with a normal space.

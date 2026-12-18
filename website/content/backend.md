@@ -157,6 +157,16 @@ server fn restock(id, amount) {
 
 Inside: `db.<api>` (not scoped to the user; write no `await`: each call in the fn's body is awaited for you, Postgres included), `me` (the signed-in user or `null`), `fail(message, status)` and `await email(to, subject, text)`. A top-level `fn` or `const` that doesn't touch the page (a state, `api`, `navigate`, the DOM) works here too, so the page and the server share one price or validation function; one that does is an error that says what it reads. A `use` that only server fns mention (a Node-only package like `pg`) stays out of the browser's bundle.
 
+A server fn called from an action may have written something, so the page's `data` reloads when it answers. One that shouldn't (a heartbeat every few seconds, a search as they type) says `quiet`:
+
+```art
+server fn stillHere(roomId) quiet {
+  db.rooms.update(roomId, { seen: Date.now() })
+}
+```
+
+Other pages still hear what it writes through their `live` data.
+
 ## Jobs
 
 ```art
@@ -169,6 +179,29 @@ server job lowStock every "1d" {
 ```
 
 Intervals are `s`, `m`, `h` or `d`. Jobs have `db`, `fail` and `email`.
+
+## Webhooks
+
+When another service has to tell your app something (a payment went through, a form was sent), give it a `server hook`. This one is at `https://your-app.example/api/_hook/paid`:
+
+```art
+use "node:crypto" { createHmac }
+
+server hook paid(req) {
+  let expected = createHmac("sha256", process.env.PAY_SECRET).update(req.text).digest("hex")
+  if req.headers["x-signature"] != expected {
+    fail("bad signature", 401)
+  }
+  let order = db.orders.get(req.body.order)
+  if order && !order.paid {
+    db.orders.update(order.id, { paid: true })
+  }
+}
+```
+
+`req` has `method`, `headers` (in lowercase), `query`, `body` (the JSON or the form it sent, `null` for anything else) and `text` (the body as it came, which is what a signature is computed on). There is no `me`: anyone can call the address, so check the signature, or ask the service whether what it says is true before you act on it. Services repeat a call they think was lost: the second one has to do nothing.
+
+It answers 200 with `{"ok":true}`, or with what you return (a text goes as it is, for services that want their own word back to check the address). `fail("message", status)` answers that status, and most services then try again later.
 
 ## Where the data lives
 

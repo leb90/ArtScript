@@ -70,7 +70,7 @@ export function projectMap(p: Program, _a: Analysis, budget = Infinity): string 
   for (const d of p.decls) {
     let entry: string | null = null;
     if (d.kind === "Component") entry = d.page ? `page ${d.name} ${JSON.stringify(d.path ?? "/" + d.name.toLowerCase())}` : d.params.length ? `${d.name}(${d.params.map((x) => x.name).join(", ")})` : d.name;
-    if (d.kind === "ServerFn") entry = `server fn ${d.name}(${d.params.join(", ")})`;
+    if (d.kind === "ServerFn") entry = d.every ? `server job ${d.name} every "${d.every}"` : `server ${d.hook ? "hook" : "fn"} ${d.name}(${d.params.join(", ")})`;
     if (entry) byFile.set(d.loc.file, [...(byFile.get(d.loc.file) ?? []), entry]);
   }
   for (const [file, entries] of byFile) lines.push(`${file}: ${entries.join(", ")}`);
@@ -94,7 +94,7 @@ export function declContexts(p: Program, a: Analysis, targets: string[], budget 
     if (d.kind === "Model") { models.add(d.name); blocks.push([`model ${d.name} — ${d.loc.file}, used by ${p.decls.filter((x): x is ComponentDecl => x.kind === "Component" && modelDeps(x, a).includes(d.name)).map((x) => x.name).join(", ") || "-"}`]); continue; }
     if (d.kind === "Api") { models.add(d.model); blocks.push([`${printDecl(d)} → /api/${d.name} (list, count, get, create, update, remove) — ${d.loc.file}`]); continue; }
     if (d.kind === "Auth") { blocks.push([`auth ${d.api} → auth.signup(obj), auth.login(email, password), auth.logout(), auth.me() — ${d.loc.file}`]); continue; }
-    if (d.kind === "ServerFn") { blocks.push([`server fn ${d.name} → server.${d.name}(${d.params.join(", ")}) — ${d.loc.file}`, printDecl(d)]); continue; }
+    if (d.kind === "ServerFn") { blocks.push([`${d.every ? `server job ${d.name}` : d.hook ? `server hook ${d.name} → /api/_hook/${d.name}` : `server fn ${d.name} → server.${d.name}(${d.params.join(", ")})`} — ${d.loc.file}`, printDecl(d)]); continue; }
     if (d.kind === "Use") { blocks.push([`${printDecl(d)} — ${d.loc.file}`]); continue; }
     if (d.kind === "Test") { blocks.push([printDecl(d)]); continue; }
     if (d.kind === "Shared") { blocks.push([`shared by every component — ${d.loc.file}`, printDecl(d)]); continue; }

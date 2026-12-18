@@ -111,6 +111,29 @@ test("live: a server fn in a live data reloads when the apis it read change", as
   assert.equal(loads, before + 1);
 });
 
+test("server fn ... quiet: a call from an action doesn't reload the page's data", async () => {
+  const src = SRC + '\nserver fn ping(n) quiet {\n  return n + 1\n}\n\nserver fn pong(n) {\n  return n + 1\n}\n';
+  assert.equal(printProgram(parse(src, "t")), src);
+  const r = compile([{ file: "a.art", src }]);
+  assert.deepEqual(r.diagnostics, []);
+  assert.match(r.js!, /\$\.\$server\(\["ping"\]\)/);
+  await start(src);
+  const server = $server(["ping"]) as { ping: (n: number) => Promise<number>; pong: (n: number) => Promise<number> };
+  let runs = 0;
+  roots.push(root(() => {
+    const msgs = $data(() => { runs++; return $api("msgs").list(); }, []);
+    effect(() => { msgs.v; });
+  }));
+  await settle();
+  assert.equal(runs, 1);
+  assert.equal(await server.ping(1), 2);
+  await settle();
+  assert.equal(runs, 1, "quiet: nothing was read again");
+  assert.equal(await server.pong(1), 2);
+  await settle();
+  assert.equal(runs, 2);
+});
+
 test("live: where WebSockets don't get through, the event stream still reloads the data", async () => {
   const { upgrades, write } = await start(SRC, { upgrade: false });
   let seen: { text: string }[] = [];

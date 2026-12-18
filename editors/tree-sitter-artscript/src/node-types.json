@@ -40,6 +40,10 @@
         "named": true
       },
       {
+        "type": "server_hook",
+        "named": true
+      },
+      {
         "type": "server_job",
         "named": true
       },
@@ -4111,6 +4115,42 @@
     }
   },
   {
+    "type": "server_hook",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "parameters",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "server_job",
     "named": true,
     "fields": {
@@ -5635,6 +5675,10 @@
     "named": false
   },
   {
+    "type": "hook",
+    "named": false
+  },
+  {
     "type": "identifier",
     "named": true
   },
@@ -5705,6 +5749,10 @@
   {
     "type": "property_identifier",
     "named": true
+  },
+  {
+    "type": "quiet",
+    "named": false
   },
   {
     "type": "readonly",

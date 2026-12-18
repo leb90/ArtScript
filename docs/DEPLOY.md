@@ -129,8 +129,8 @@ app.example.com {
 
 | Variable | What it does |
 |---|---|
-| `PORT` | Port to listen on (3000). |
-| `ART_DATA_DIR` | Data directory (database, uploads, outbox). |
+| `PORT` | Port to listen on (3000); `art dev` takes it too (`--port` wins). |
+| `ART_DATA_DIR` | Data directory (database, uploads, outbox); `art dev` takes it too (its default is `.art/data/`). |
 | `DATABASE_URL` | Postgres instead of SQLite (needs `npm install pg`). |
 | `DATABASE_URL_UNPOOLED` | A direct connection for `live` data, when `DATABASE_URL` goes through a pooler. |
 | `ART_PG_SCHEMA` | The Postgres schema of the app's tables (default: the database's `public`). |

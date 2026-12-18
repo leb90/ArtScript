@@ -13,7 +13,7 @@ import { ELEMENTS } from "./elements.ts";
 import type { Diagnostic } from "./errors.ts";
 import { parse } from "./parser.ts";
 
-const KEYWORDS = ["model", "api", "auth", "use", "server fn", "server job", "component", "page", "layout", "state", "computed", "data", "fn", "ref", "mount", "effect", "cleanup", "if", "else", "for", "slot", "meta", "live"];
+const KEYWORDS = ["model", "api", "auth", "use", "server fn", "server job", "server hook", "component", "page", "layout", "state", "computed", "data", "fn", "ref", "mount", "effect", "cleanup", "if", "else", "for", "slot", "meta", "live"];
 
 function findArt(dir: string): string[] {
   const out: string[] = [];

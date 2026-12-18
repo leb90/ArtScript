@@ -341,10 +341,12 @@ class Parser {
       const every = this.next().v;
       return { kind: "ServerFn", name, params: [], every, body: this.block(), loc };
     }
-    this.expect("fn");
-    const name = this.ident("a function name").v;
+    const hook = this.eat("hook");
+    if (!hook) this.expect("fn");
+    const name = this.ident(hook ? "a hook name" : "a function name").v;
     const { params, defaults } = this.fnParams();
-    return { kind: "ServerFn", name, params, ...(defaults.some(Boolean) ? { defaults } : {}), body: this.block(), loc };
+    const quiet = !hook && this.eat("quiet");
+    return { kind: "ServerFn", name, params, ...(defaults.some(Boolean) ? { defaults } : {}), ...(hook ? { hook: true } : {}), ...(quiet ? { quiet: true } : {}), body: this.block(), loc };
   }
 
   // `(a, b: Number, c = 1)`: TypeScript-style annotations are accepted and dropped (the checker

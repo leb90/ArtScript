@@ -45,7 +45,7 @@ module.exports = grammar({
 
     // ---------- declarations ----------
     // (`state`, `computed` and `fn` at the top level are shared by every component)
-    _declaration: ($) => choice($.model, $.api, $.auth, $.use, $.server_function, $.server_job, $.component, $.page, $.layout, $.test, $.state, $.computed, $.function),
+    _declaration: ($) => choice($.model, $.api, $.auth, $.use, $.server_function, $.server_job, $.server_hook, $.component, $.page, $.layout, $.test, $.state, $.computed, $.function),
 
     model: ($) => seq("model", field("name", typeName($)), "{", repeat($.field), "}"),
     field: ($) => seq(
@@ -76,8 +76,10 @@ module.exports = grammar({
     ),
     import_name: ($) => seq(field("name", $.identifier), optional(seq("as", field("alias", $.identifier)))),
 
-    server_function: ($) => seq("server", "fn", field("name", $.identifier), $.parameters, field("body", $.block)),
+    server_function: ($) => seq("server", "fn", field("name", $.identifier), $.parameters, optional("quiet"), field("body", $.block)),
     server_job: ($) => seq("server", "job", field("name", $.identifier), "every", field("every", $.string), field("body", $.block)),
+
+    server_hook: ($) => seq("server", "hook", field("name", $.identifier), $.parameters, field("body", $.block)),
 
     parameters: ($) => seq("(", commaSep($.parameter), ")"),
     parameter: ($) => seq(field("name", $._binding), optional(seq(":", field("type", $.type))), optional(seq("=", field("default", $._expression)))),

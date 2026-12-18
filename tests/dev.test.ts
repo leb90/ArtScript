@@ -1,7 +1,7 @@
 // `art dev`: what it watches and rebuilds.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -64,6 +64,26 @@ page Home "/" {
     await waitFor(/rebuilt \(shared[\\/]srv-word\.ts\)/, mark);
     assert.equal(await word(), "gamma");
     assert.equal(dev.exitCode, null);
+  } finally {
+    dev.kill();
+  }
+});
+
+test("art dev: PORT and ART_DATA_DIR, as the built server takes them", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "art-dev-env-"));
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "src", "app.art"), 'model Note {\n  id: ID\n  text: String\n}\n\napi notes: Note\n\npage Home "/" {\n  data notes = api.notes.list()\n\n  text notes.length\n}\n');
+  const port = 4900 + Math.floor(Math.random() * 400);
+  const dev = spawn(process.execPath, [join(process.cwd(), "src/cli.ts"), "dev", "src"], { cwd: dir, env: { ...process.env, PORT: String(port), ART_DATA_DIR: join(dir, "elsewhere") } });
+  let output = "";
+  dev.stdout.on("data", (c) => (output += c));
+  dev.stderr.on("data", (c) => (output += c));
+  try {
+    for (const end = Date.now() + 15_000; !/ArtScript dev → /.test(output); await new Promise((r) => setTimeout(r, 50))) if (Date.now() > end || dev.exitCode !== null) throw new Error(output);
+    assert.match(output, new RegExp(`http://localhost:${port}\\b`));
+    assert.equal((await fetch(`http://localhost:${port}/api/notes`)).status, 200);
+    assert.ok(existsSync(join(dir, "elsewhere", "art.db")));
+    assert.ok(!existsSync(join(dir, ".art", "data")));
   } finally {
     dev.kill();
   }

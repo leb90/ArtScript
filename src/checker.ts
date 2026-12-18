@@ -590,9 +590,12 @@ class Checker {
     const fields: Record<string, Ty> = {};
     for (const [name, model] of this.apis) fields[name] = { k: "api", name, model, sync: true };
     scope.vars.set("db", { kind: "global", ty: { k: "obj", fields } });
-    if (this.authModel && !d.every) scope.vars.set("me", { kind: "let", ty: helper ? ANY : opt({ k: "model", name: this.authModel }) });
+    if (this.authModel && !d.every && !d.hook) scope.vars.set("me", { kind: "let", ty: helper ? ANY : opt({ k: "model", name: this.authModel }) });
     if (d.every !== undefined && !/^\d+(s|m|h|d)$/.test(d.every)) {
       this.err("TYPE_MISMATCH", `invalid interval "${d.every}"`, d.loc, { expr: d.every, expected: '"30s", "5m", "1h" or "1d"' });
+    }
+    if (d.hook && d.params.length > 1) {
+      this.err("TYPE_MISMATCH", `a server hook takes the request: one parameter`, d.loc, { expr: d.name, expected: `server hook ${d.name}(req) { ... }`, actual: `${d.params.length} parameters` });
     }
     scope.vars.set("fail", { kind: "global", ty: fn({ k: "void" }) });
     scope.vars.set("email", { kind: "global", ty: fn({ k: "async", of: { k: "void" } }) }); // email(to, subject, text)
@@ -614,7 +617,7 @@ class Checker {
     }
     const rs = this.returns.filter((t) => t.k !== "void");
     this.returns = null;
-    if (d.every || helper) return; // a job or a helper isn't callable from the client
+    if (d.every || d.hook || helper) return; // a job, a hook or a helper isn't callable from the client
     this.serverFns.set(d.name, !rs.length ? { k: "void" } : rs.every((t) => show(t) === show(rs[0])) ? rs[0] : ANY);
   }
 
@@ -1562,9 +1565,12 @@ class Checker {
   }
 
   authArgs(t: Ty & { k: "auth" }, method: string, args: Expr[], tys: Ty[], loc: Loc) {
-    const sig: Record<string, [number, string]> = { signup: [1, "signup(obj)"], login: [2, "login(email, password)"], logout: [0, "logout()"], logoutAll: [0, "logoutAll()"], me: [0, "me()"], requestReset: [1, "requestReset(email)"], resetPassword: [2, "resetPassword(token, password)"], verifyEmail: [1, "verifyEmail(token)"], loginWith: [1, 'loginWith("google")'] };
+    const sig: Record<string, [number, string]> = { signup: [1, "signup(obj)"], login: [2, "login(email, password)"], logout: [0, "logout()"], logoutAll: [0, "logoutAll()"], me: [0, "me()"], requestReset: [1, "requestReset(email)"], resetPassword: [2, "resetPassword(token, password)"], verifyEmail: [1, "verifyEmail(token)"], loginWith: [1, 'loginWith("google", "/where-to-go-back")'] };
     if (!sig[method]) return;
-    if (args.length !== sig[method][0]) {
+    // loginWith's second argument is optional: the path to come back to.
+    const back = method === "loginWith" && args.length === 2;
+    if (back) this.expectTy(args[1], tys[1], STR);
+    if (args.length !== sig[method][0] && !back) {
       this.err("TYPE_MISMATCH", `auth.${sig[method][1]} takes ${sig[method][0]} argument(s)`, loc, { expected: sig[method][1], actual: `${args.length} argument(s)` });
       return;
     }

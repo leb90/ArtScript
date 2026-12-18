@@ -12,7 +12,7 @@ export const slug = (s: string) => s.toLowerCase().replace(/<[^>]+>/g, "").repla
 
 // ---------- highlighting ----------
 const KEYWORDS = new Set([
-  "page", "component", "layout", "model", "api", "state", "computed", "fn", "data", "use", "auth", "server", "job", "every",
+  "page", "component", "layout", "model", "api", "state", "computed", "fn", "data", "use", "auth", "server", "job", "hook", "quiet", "every",
   "test", "if", "else", "for", "in", "key", "mount", "effect", "cleanup", "ref", "meta", "slot", "requires", "return", "let",
   "try", "catch", "await", "live", "private", "login", "admin", "with", "as", "style", "cascade", "unique", "was",
   "replace", "insert", "before", "after", "append", "remove", "set", "add",

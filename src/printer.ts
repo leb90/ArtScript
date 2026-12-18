@@ -266,7 +266,7 @@ export function printDecl(d: Decl): string {
     return `test ${JSON.stringify(d.description)} {\n${d.body.map((s) => `${IND}${step(s)}`).join("\n")}\n}`;
   }
   if (d.kind === "ServerFn" && d.every) return `server job ${d.name} every ${JSON.stringify(d.every)} {\n${printStmts(d.body, 1).join("\n")}\n}`;
-  if (d.kind === "ServerFn") return `server fn ${d.name}(${printParams(d)}) {\n${printStmts(d.body, 1).join("\n")}\n}`;
+  if (d.kind === "ServerFn") return `server ${d.hook ? "hook" : "fn"} ${d.name}(${printParams(d)})${d.quiet ? " quiet" : ""} {\n${printStmts(d.body, 1).join("\n")}\n}`;
   if (d.kind === "Model") {
     return `model ${d.name} {\n${d.fields.flatMap((f) => withComments(f, IND, [`${IND}${f.name}: ${printType(f.type)}${f.default ? ` = ${printExpr(f.default)}` : ""}${printRules(f.rules)}`])).join("\n")}\n}`;
   }

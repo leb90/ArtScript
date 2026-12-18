@@ -604,7 +604,7 @@ switch (cmd) {
     if (pos[0] !== undefined && !existsSync(target)) die(`not found: ${target}. To run the tests whose name has "${target}": art test --grep ${JSON.stringify(target)}`);
     const { runTests } = await import("./testing.ts");
     // --api http://localhost:8787: against the app's own server; --reset /path: POSTed before each test.
-    const r = await runTests(sources(target), { api: flag("--api") as string | undefined, reset: flag("--reset") as string | undefined, grep });
+    const r = await runTests(sources(target), { api: flag("--api") as string | undefined, reset: flag("--reset") as string | undefined, grep, public: join(projectRoot(target), "public") });
     if ("diagnostics" in r) { console.log(r.diagnostics.join("\n")); process.exit(1); }
     const ran = r.filter((t) => !t.skipped);
     if (grep !== undefined && !ran.length) die(`no test's name has ${JSON.stringify(grep)} (${r.length} test${r.length === 1 ? "" : "s"})`);
@@ -667,9 +667,9 @@ switch (cmd) {
     const client = `<script>(()=>{const s=new EventSource("/__art");s.onmessage=e=>{if(e.data==="reload")return location.reload();let o=document.getElementById("__art_err");if(!o){o=document.createElement("pre");o.id="__art_err";o.style.cssText="position:fixed;inset:0;margin:0;padding:24px;background:#1a0000ee;color:#ffb4b4;font:14px/1.5 monospace;white-space:pre-wrap;z-index:99999";document.body.appendChild(o)}o.textContent=JSON.parse(e.data)}})()</script>`;
     let files: Record<string, string> = {};
     let lastError: string | null = null;
-    // Apis run in this same process; dev data lives in <project>/.art/data.
+    // Apis run in this same process; dev data lives in <project>/.art/data (or ART_DATA_DIR).
     const { createApi } = await import(pathToFileURL(SERVER_RUNTIME).href);
-    const dataDir = join(projectRoot(target), ".art", "data");
+    const dataDir = process.env.ART_DATA_DIR ? resolve(process.env.ART_DATA_DIR) : join(projectRoot(target), ".art", "data");
     let api: (((req: unknown, res: unknown) => Promise<boolean>) & { stop?: () => void; upgrade?: (req: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => boolean }) | null = null;
     let apiSchema = "";
     // The files the app is built from besides its .art files (see buildFiles), and the local modules
@@ -788,9 +788,10 @@ switch (cmd) {
     server.on("upgrade", (req, socket, head) => { if (!api?.upgrade?.(req, socket, head)) socket.destroy(); });
 
     // If the port is busy, try the next one (like Vite).
-    let port = Number(flag("--port") ?? 3000);
+    const wanted = Number(flag("--port") ?? process.env.PORT ?? 3000);
+    let port = wanted;
     server.on("error", (e: NodeJS.ErrnoException) => {
-      if (e.code === "EADDRINUSE" && port < Number(flag("--port") ?? 3000) + 20) server.listen(++port);
+      if (e.code === "EADDRINUSE" && port < wanted + 20) server.listen(++port);
       else die(e.message);
     });
     const data = process.env.DATABASE_URL ? `Postgres (DATABASE_URL${process.env.ART_PG_SCHEMA ? `, schema ${process.env.ART_PG_SCHEMA}` : ""})` : relative(process.cwd(), dataDir) || dataDir;

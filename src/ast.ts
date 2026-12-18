@@ -54,7 +54,9 @@ export type AuthDecl = { kind: "Auth"; name: string; api: string; model?: string
 // `server fn name(params) { ... }`: runs on the server with `db`, `me` and `fail`; called as `server.name()`.
 // `every`: a scheduled job (`server job cleanup every "1h" { ... }`): runs on the server on that
 // interval, isn't callable from the client, has `db` and `fail` but no `me`.
-export type ServerFnDecl = { kind: "ServerFn"; name: string; params: string[]; defaults?: (Expr | null)[]; every?: string; body: Stmt[]; loc: Loc };
+// `hook`: another service calls it (`server hook payments(req) { ... }` is /api/_hook/payments): like a
+// job, but it gets the request. `quiet`: a call from an action doesn't reload the page's data.
+export type ServerFnDecl = { kind: "ServerFn"; name: string; params: string[]; defaults?: (Expr | null)[]; every?: string; hook?: boolean; quiet?: boolean; body: Stmt[]; loc: Loc };
 
 // `page` and `component` share a shape; a page has a route and no params.
 export type ComponentDecl = {

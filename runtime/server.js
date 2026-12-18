@@ -313,6 +313,9 @@ async function baseTables(s) {
   if (s.kind === "postgres") await s.exec(`CREATE TABLE IF NOT EXISTS ${s.table("_file_data")} (id TEXT PRIMARY KEY, body BYTEA NOT NULL)`);
   // One-time tokens for password resets and email verification (only their hash is stored).
   await s.exec(`CREATE TABLE IF NOT EXISTS ${s.table("_tokens")} (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, "user" TEXT NOT NULL, expires ${B} NOT NULL)`);
+  // The accounts whose email was proven to be theirs: signed in through a provider, or opened a link
+  // mailed to it. The others were made by someone who typed that email (see the OAuth callback).
+  await s.exec(`CREATE TABLE IF NOT EXISTS ${s.table("_proven")} ("user" TEXT PRIMARY KEY)`);
   await s.exec(`CREATE TABLE IF NOT EXISTS ${s.table("_schema")} (api TEXT PRIMARY KEY, fields TEXT NOT NULL)`);
   await s.exec(`CREATE TABLE IF NOT EXISTS ${s.table("_jobs")} (name TEXT PRIMARY KEY, last ${B} NOT NULL)`);
 }
@@ -691,17 +694,24 @@ function makeTable(schema, s, name, { model, access, readonly }) {
       return out(row);
     },
     // The key and the owner never change; `replace` (PUT) drops omitted fields, update (PATCH) merges.
-    async update(id, changes, me, replace = false) {
+    // `typed`: false for a password the server makes up.
+    async update(id, changes, me, replace = false, typed = !isAuth || changes.password !== undefined) {
       const prev = await find(id, me);
       // An account stored without an owner (before 0.3.2) becomes its own.
       const owner = isAuth ? (prev.owner ?? String(prev[key])) : prev.owner;
       const fixed = { ...(key ? { [key]: prev[key] } : {}), ...(access === "private" ? { owner } : {}) };
       const row = { ...(replace ? {} : prev), ...changes, ...fixed };
-      const typed = !isAuth || changes.password !== undefined;
-      if (!typed) row.password = prev.password;
+      if (isAuth && changes.password === undefined) row.password = prev.password;
+      // Another email: nobody has proven it yet, and the links mailed to the old one stop working.
+      const moved = isAuth && row.email !== prev.email;
+      if (moved && "verified" in fields && changes.verified === undefined) row.verified = false;
       await check(row, me, typed);
       if (access === "private") await write(`UPDATE ${T} SET data = ${sql.json}, owner = ? WHERE id = ?`, [JSON.stringify(row), row.owner ?? null, String(prev[key])], row);
       else await write(`UPDATE ${T} SET data = ${sql.json} WHERE id = ?`, [JSON.stringify(row), String(prev[key])], row);
+      if (moved) {
+        await s.run(`DELETE FROM ${s.table("_proven")} WHERE "user" = ?`, [String(prev[key])]);
+        await s.run(`DELETE FROM ${s.table("_tokens")} WHERE "user" = ? AND kind IN ('reset', 'verify')`, [String(prev[key])]);
+      }
       await changedHook(name, key ? prev[key] : null, [snapshot(row), snapshot(prev)]);
       return out(row);
     },
@@ -712,6 +722,7 @@ function makeTable(schema, s, name, { model, access, readonly }) {
       await s.batch([...rows.map(([t, i]) => [`DELETE FROM ${t.T} WHERE id = ?`, [String(i)]]), [`DELETE FROM ${T} WHERE id = ?`, [String(prev[key])]]]);
       // The rows deleted with it: not known one by one, so every live read of their apis reloads.
       for (const n of new Set(rows.map(([t]) => t.name))) if (n !== name) await changedHook(n, null, null);
+      if (isAuth) await s.run(`DELETE FROM ${s.table("_proven")} WHERE "user" = ?`, [String(prev[key])]);
       const alone = !rows.some(([t]) => t.name === name);
       await changedHook(name, alone && key ? prev[key] : null, alone ? [snapshot(prev)] : null);
       return null;
@@ -871,7 +882,7 @@ function send(res, status, body, headers = {}) {
   res.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body));
 }
 
-async function readJson(req) {
+async function readText(req) {
   // Too large: the rest is discarded (unread, the client would see a reset instead of the 413).
   const tooLarge = () => { req.resume(); return new HttpError(413, "TOO_LARGE", `the request body is larger than ${MAX_JSON} bytes`); };
   if (Number(req.headers["content-length"] ?? 0) > MAX_JSON) throw tooLarge();
@@ -880,9 +891,36 @@ async function readJson(req) {
     raw += chunk;
     if (raw.length > MAX_JSON) throw tooLarge();
   }
+  return raw;
+}
+async function readJson(req) {
+  const raw = await readText(req);
   if (!raw) return {};
   try { return JSON.parse(raw); } catch { throw new HttpError(400, "BAD_JSON", "invalid JSON body"); }
 }
+
+// What a `server hook` gets: the other service's request. `body` is the JSON or the form it sent
+// (else null) and `text` the body as it came, which is what a signature is computed on.
+async function hookRequest(req, url) {
+  const text = req.method === "GET" || req.method === "HEAD" ? "" : await readText(req);
+  let body = null;
+  if (/^application\/x-www-form-urlencoded/.test(req.headers["content-type"] ?? "")) body = Object.fromEntries(new URLSearchParams(text));
+  else if (text) try { body = JSON.parse(text); } catch { /* neither: `text` has it */ }
+  return { method: req.method, headers: { ...req.headers }, query: Object.fromEntries(url.searchParams), body, text };
+}
+
+// A path of this site to go back to after signing in with a provider ("/" for anything else: the
+// address comes from the link, and it must never lead to another site).
+const localPath = (path) => {
+  const u = typeof path === "string" && path.length < 1000 && path.startsWith("/") ? URL.parse(path, "http://app") : null;
+  const local = u && u.host === "app" ? u.pathname + u.search + u.hash : "/";
+  return local.startsWith("//") ? "/" : local;
+};
+const withAuth = (path, what) => {
+  const u = new URL(path, "http://app");
+  u.searchParams.set("auth", what);
+  return u.pathname + u.search + u.hash;
+};
 
 const cookieOf = (req) => Object.fromEntries((req.headers.cookie ?? "").split(";").map((c) => c.trim().split("=")).filter((p) => p.length === 2))[COOKIE];
 // The visitor's address. On Vercel the platform sets x-forwarded-for (a visitor can't); elsewhere
@@ -891,10 +929,13 @@ const addressOf = (req) => (process.env.VERCEL ? req.headers["x-forwarded-for"]?
 
 // Resolves to an async (req, res) => boolean handler; true when the request was an /api/ call.
 // `fns`: the compiled server functions ({ name: async ({ db, me, fail }, ...args) => any }).
-// `jobs`: scheduled `server job`s ({ name: { every: ms, run } }); `handler.stop()` cancels them.
+// `jobs`: what the page doesn't call: the scheduled `server job`s ({ name: { every: ms, run } };
+// `handler.stop()` cancels them) and the `server hook`s ({ name: { hook: true, run } }).
 // The data goes to Postgres when DATABASE_URL is set (`options.databaseUrl`), else to SQLite in
 // `dataDir`. Rejects when the stored rows can't follow the models (see `migrate`).
-export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = {}) {
+export async function createApi(schema, dataDir, fns = {}, background = {}, options = {}) {
+  const hooks = Object.fromEntries(Object.entries(background).filter(([, j]) => j.hook));
+  const jobs = Object.fromEntries(Object.entries(background).filter(([, j]) => !j.hook));
   // The app's public address for links in emails: ART_ORIGIN (https://app.example.com). The Origin
   // and Host headers come from whoever sends the request, so a reset link built from them could
   // carry the token to another site; without ART_ORIGIN only a local address is trusted.
@@ -910,7 +951,7 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
   const tables = Object.fromEntries(Object.entries(schema.apis).map(([n, a]) => [n, makeTable(schema, s, n, a)]));
   // Tables and migrations. Postgres skips them when the models are those of its last start (one
   // query instead of dozens: a serverless function starts often).
-  const version = JSON.stringify({ storage: 2, models: schema.models, rules: schema.rules ?? {}, defaults: schema.defaults ?? {}, apis: schema.apis });
+  const version = JSON.stringify({ storage: 3, models: schema.models, rules: schema.rules ?? {}, defaults: schema.defaults ?? {}, apis: schema.apis });
   const known = s.kind === "postgres" && (await s.get(`SELECT fields FROM ${s.table("_schema")} WHERE api = '*'`).catch(() => null))?.fields === version;
   try {
     if (!known) {
@@ -1008,7 +1049,8 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
   const users = schema.auth ? tables[schema.auth] : null;
   const hasRoles = !!users && "role" in (schema.models[users.model] ?? {});
   const isAdmin = (me) => hasRoles && me?.role === "admin";
-  const SESSIONS = s.table("_sessions"), TOKENS = s.table("_tokens"), JOBS = s.table("_jobs");
+  const SESSIONS = s.table("_sessions"), TOKENS = s.table("_tokens"), JOBS = s.table("_jobs"), PROVEN = s.table("_proven");
+  const prove = (id) => s.run(`INSERT INTO ${PROVEN} ("user") VALUES (?) ON CONFLICT DO NOTHING`, [String(id)]);
 
   // Sessions expire after SESSION_DAYS on the server too (not only the cookie).
   const currentUser = async (req) => {
@@ -1139,6 +1181,15 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
         for (const [name, job] of Object.entries(jobs)) if (await runJob(name, job)) ran.push(name);
         return send(res, 200, { ran }), true;
       }
+      // A `server hook`: another service's call, with no session and in its own format.
+      const h = /^\/api\/_hook\/([\w$]+)\/?$/.exec(url.pathname);
+      if (h) {
+        if (!Object.hasOwn(hooks, h[1])) throw new HttpError(404, "NOT_FOUND", `no server hook named '${h[1]}'`);
+        const answer = await hooks[h[1]].run({ db, fail, email }, await hookRequest(req, url));
+        // A text is answered as it is (a service that checks the address wants its own word back).
+        if (typeof answer === "string") return res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(answer), true;
+        return send(res, 200, answer ?? { ok: true }), true;
+      }
       // CSRF: a cross-site page can't send these without a CORS preflight (which this server never
       // answers): writes must be JSON, uploads must carry x-file-name.
       const fm = /^\/api\/_files(?:\/([\w-]+))?$/.exec(url.pathname);
@@ -1152,7 +1203,7 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
       const body = req.method === "POST" || req.method === "PATCH" || req.method === "PUT" ? await readJson(req) : undefined;
 
       // ---------- auth ----------
-      // ---------- OAuth: /api/_auth/oauth/<provider> → the provider → .../callback → "/" signed in ----------
+      // ---------- OAuth: /api/_auth/oauth/<provider>?to=<path> → the provider → .../callback → the path, signed in ----------
       const o = /^\/api\/_auth\/oauth\/(\w+)(\/callback)?$/.exec(url.pathname);
       if (o && req.method === "GET") {
         if (!users || !(schema.oauth ?? []).includes(o[1])) throw new HttpError(404, "NOT_FOUND", `sign-in with ${o[1]} is not enabled`);
@@ -1163,28 +1214,44 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
         const stateCookie = "art_oauth";
         if (!o[2]) {
           const state = randomBytes(16).toString("hex");
+          const back = encodeURIComponent(localPath(url.searchParams.get("to") ?? "/"));
           const to = new URL(p.authorize);
           for (const [k, v] of Object.entries({ client_id: p.id, redirect_uri: redirect, response_type: "code", scope: p.scope, state })) to.searchParams.set(k, v);
-          res.writeHead(302, { location: to.href, "set-cookie": `${stateCookie}=${state}; HttpOnly; SameSite=Lax; Path=/api/_auth/oauth; Max-Age=600` }).end();
+          res.writeHead(302, { location: to.href, "set-cookie": `${stateCookie}=${state}.${back}; HttpOnly; SameSite=Lax; Path=/api/_auth/oauth; Max-Age=600` }).end();
           return true;
         }
-        // The state must match the cookie set when the flow started (CSRF).
-        const sent = Object.fromEntries((req.headers.cookie ?? "").split(";").map((c) => c.trim().split("=")))[stateCookie];
-        if (!sent || sent !== url.searchParams.get("state")) throw new HttpError(400, "OAUTH_STATE", "the sign-in link expired; try again");
-        const tok = await (await fetch(p.token, {
-          method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-          body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code: url.searchParams.get("code") ?? "", redirect_uri: redirect, grant_type: "authorization_code" }),
-        })).json();
-        if (!tok.access_token) throw new HttpError(400, "OAUTH_FAILED", "the provider didn't sign you in");
-        const auth = { authorization: `Bearer ${tok.access_token}`, accept: "application/json", "user-agent": "artscript" };
-        const info = await (await fetch(p.user, { headers: auth })).json();
-        // GitHub may hide the email in the profile: ask for the primary, verified one.
-        if (o[1] === "github" && !info.email) {
-          const emails = await (await fetch(new URL("/user/emails", p.user).href, { headers: auth })).json();
-          info.email = Array.isArray(emails) ? emails.find((e) => e.primary && e.verified)?.email : undefined;
+        // The state must match the cookie set when the flow started (CSRF). It also says where the
+        // person goes back to. This is a page they see: what goes wrong is told there (`?auth=`).
+        const cookie = Object.fromEntries((req.headers.cookie ?? "").split(";").map((c) => c.trim().split("=")))[stateCookie] ?? "";
+        const [sent, path = ""] = cookie.split(".");
+        let back = "/";
+        try { back = localPath(decodeURIComponent(path)); } catch { /* not one of ours */ }
+        const clear = `${stateCookie}=; Path=/api/_auth/oauth; Max-Age=0`;
+        const goBack = (what) => res.writeHead(302, { location: withAuth(back, what), "set-cookie": clear }).end();
+        if (!sent || sent !== url.searchParams.get("state")) return res.writeHead(302, { location: withAuth(back, "expired") }).end(), true;
+        const refused = url.searchParams.get("error");
+        if (refused) return goBack(refused === "access_denied" ? "cancelled" : "failed"), true;
+        let prof = null;
+        try {
+          const tok = await (await fetch(p.token, {
+            method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+            body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code: url.searchParams.get("code") ?? "", redirect_uri: redirect, grant_type: "authorization_code" }),
+          })).json();
+          if (!tok.access_token) throw new Error(`it gave no token (${tok.error ?? "no error given"})`);
+          const auth = { authorization: `Bearer ${tok.access_token}`, accept: "application/json", "user-agent": "artscript" };
+          const info = await (await fetch(p.user, { headers: auth })).json();
+          // GitHub may hide the email in the profile: ask for the primary, verified one.
+          if (o[1] === "github" && !info.email) {
+            const emails = await (await fetch(new URL("/user/emails", p.user).href, { headers: auth })).json();
+            info.email = Array.isArray(emails) ? emails.find((e) => e.primary && e.verified)?.email : undefined;
+          }
+          prof = p.profile(info);
+          if (!prof) throw new Error("it shared no verified email");
+        } catch (e) {
+          console.error(`sign-in with ${o[1]}: ${e?.message ?? e}`);
+          return goBack("failed"), true;
         }
-        const prof = p.profile(info);
-        if (!prof) throw new HttpError(400, "OAUTH_FAILED", "the provider didn't share a verified email");
+        let replaced = false;
         let user = await users.byEmail(prof.email);
         if (!user) {
           const m = schema.models[users.model];
@@ -1195,9 +1262,17 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
             ...(hasRoles ? { role: (await users.hasAdmin()) ? "user" : "admin" } : {}),
             ...(verifies ? { verified: true } : {}),
           }, ALL, false);
-        } else if (verifies && !user.verified) await users.update(user[users.key], { verified: true }, ALL);
+        } else if (!(verifies && user.verified) && !(await s.get(`SELECT 1 FROM ${PROVEN} WHERE "user" = ?`, [String(user[users.key])]))) {
+          // Someone signed up with this email and a password, and nobody proved it was theirs: it may
+          // have been another person, waiting for the owner. From here on the account is the owner's:
+          // that password and its sessions stop working (a reset link gives them a new one).
+          await users.update(user[users.key], { password: randomBytes(24).toString("hex"), ...(verifies ? { verified: true } : {}) }, ALL, false, false);
+          await s.run(`DELETE FROM ${SESSIONS} WHERE "user" = ?`, [String(user[users.key])]);
+          replaced = true;
+        }
+        await prove(user[users.key]);
         const session = await startSession(req, user);
-        res.writeHead(302, { location: "/", "set-cookie": [session["set-cookie"], `${stateCookie}=; Path=/api/_auth/oauth; Max-Age=0`] }).end();
+        res.writeHead(302, { location: replaced ? withAuth(back, "linked") : back, "set-cookie": [session["set-cookie"], clear] }).end();
         return true;
       }
 
@@ -1244,6 +1319,7 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
             await users.update(row.user, { password: String(body.password ?? "") }, ALL);
             await s.run(`DELETE FROM ${SESSIONS} WHERE "user" = ?`, [row.user]); // every device signs in again
           } else await users.update(row.user, { verified: true }, ALL);
+          await prove(row.user); // the link was in their inbox
           return send(res, 204), true;
         }
         const key = `${String(body.email).toLowerCase()}|${addressOf(req)}`;
@@ -1304,6 +1380,11 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
         if (id === null) throw new HttpError(403, "FORBIDDEN", "create accounts with auth.signup");
         if (String(me[t.key]) !== id && !isAdmin(me)) throw new HttpError(403, "FORBIDDEN", "you can only change your own account");
         if (hasRoles && body && "role" in body && !isAdmin(me)) throw new HttpError(403, "FORBIDDEN", "only admins can change roles");
+        // Only the link in an email verifies it, and a new email starts unverified.
+        if (verifies && body && !isAdmin(me)) {
+          if (body.verified && !me.verified) throw new HttpError(403, "FORBIDDEN", "the email is verified with the link sent to it");
+          body.verified = me.verified === true && (body.email === undefined || body.email === me.email);
+        }
       }
       const isObj = body === undefined || (typeof body === "object" && body !== null && !Array.isArray(body));
       if (!isObj) throw new HttpError(400, "VALIDATION", `invalid body: expected ${t.model}`, { field: "(body)", expected: t.model, actual: typeof body });
@@ -1315,7 +1396,10 @@ export async function createApi(schema, dataDir, fns = {}, jobs = {}, options = 
       }
       if (req.method === "POST" && id === null) return send(res, 201, await t.create(body, me)), true;
       if ((req.method === "PATCH" || req.method === "PUT") && id !== null) {
+        const before = verifies && t.isAuth && "email" in (body ?? {}) ? (await t.find(id, me)).email : null;
         const row = await t.update(id, body, me, req.method === "PUT");
+        // A new email is verified like the first one.
+        if (before !== null && row.email !== before) await mailToken(req, row, "verify", "Confirm your email", "/verify-email", "Confirm your email address");
         // A new password signs out that user's other sessions.
         if (t.isAuth && body.password !== undefined) await s.run(`DELETE FROM ${SESSIONS} WHERE "user" = ? AND token != ?`, [String(row[t.key]), cookieOf(req) ?? ""]);
         return send(res, 200, row), true;

@@ -1,12 +1,12 @@
 ; Declarations and members
 [
-  "model" "api" "auth" "use" "server" "fn" "job" "component" "page" "layout" "test"
+  "model" "api" "auth" "use" "server" "fn" "job" "hook" "component" "page" "layout" "test"
   "state" "computed" "data" "ref" "mount" "effect" "style" "cleanup"
   "let" "const"
 ] @keyword
 
 ["if" "else" "for" "while" "in" "key" "return" "try" "catch" "finally"] @keyword.control
-["as" "with" "every" "requires" "live"] @keyword.modifier
+["as" "with" "every" "requires" "live" "quiet"] @keyword.modifier
 ["typeof" "await" "new"] @keyword.operator
 
 (api access: _ @keyword.modifier)

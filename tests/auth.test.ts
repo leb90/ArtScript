@@ -284,3 +284,21 @@ test("e2e: sign up, add and toggle notes, stats update, log out", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test("a verified email: only the link verifies it, and another email has to be verified again", async () => {
+  const { base, dir } = await startApp(RULED);
+  const ana = client(base);
+  const mails = () => readFileSync(join(dir, "outbox.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const tokenOf = (m: { text: string }) => /token=(\w+)/.exec(m.text)![1];
+  const a = (await ana("POST", "_auth/signup", { name: "Ana", email: "ana@x.co", password: "secreto123" })).body;
+  assert.equal((await ana("PATCH", `users/${a.id}`, { verified: true })).status, 403);
+  assert.equal((await ana("GET", "_auth/me")).body.verified, false);
+  assert.equal((await ana("POST", "_auth/verify", { token: tokenOf(mails().at(-1)) })).status, 204);
+  assert.equal((await ana("PATCH", `users/${a.id}`, { name: "Ana B", verified: true })).body.verified, true, "a page that sends the whole row back");
+
+  const moved = (await ana("PATCH", `users/${a.id}`, { email: "ana@y.co", verified: true })).body;
+  assert.deepEqual([moved.email, moved.verified], ["ana@y.co", false]);
+  assert.equal(mails().at(-1).to, "ana@y.co");
+  assert.equal((await ana("POST", "_auth/verify", { token: tokenOf(mails().at(-1)) })).status, 204);
+  assert.equal((await ana("GET", "_auth/me")).body.verified, true);
+});
