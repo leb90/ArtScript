@@ -17,7 +17,7 @@ export type ElementSpec = {
 
 const LAYOUT = ["gap", "pad", "align", "justify"];
 // `title` is HTML's global attribute (a tooltip), not the `title` element.
-const COMMON = ["class", "style", "id", "title", "ref", "role", "animate", "delay", "duration", "hover"];
+const COMMON = ["class", "style", "id", "title", "ref", "role", "lang", "dir", "translate", "animate", "delay", "duration", "hover"];
 // Motion without code: `reveal` appears on scroll (siblings one after another), `stagger` delays a
 // container's children one after another. `animate=` and `hover=` take the values below.
 const COMMON_FLAGS = ["reveal", "stagger"];
@@ -93,10 +93,12 @@ export const ENUM_PROPS: Record<string, string[]> = {
   loading: ["lazy", "eager"],
   decoding: ["async", "sync", "auto"],
   fetchpriority: ["high", "low", "auto"],
+  dir: ["ltr", "rtl", "auto"],
+  translate: ["yes", "no"],
 };
 // HTML attributes with no DOM property of the same name (`tabIndex`, `inputMode`...) or that
-// server rendering must see: always written with setAttribute.
-export const ATTRIBUTES = new Set(["tabindex", "inputmode", "autocomplete", "fetchpriority", "loading", "decoding", "srcset", "sizes"]);
+// server rendering must see: always written with setAttribute. (`translate`'s property is a boolean.)
+export const ATTRIBUTES = new Set(["tabindex", "inputmode", "autocomplete", "fetchpriority", "loading", "decoding", "srcset", "sizes", "lang", "dir", "translate"]);
 // `meta` props: the page's title, description, Open Graph tags, language and structured data.
 export const META_PROPS = ["title", "description", "image", "imageAlt", "siteName", "locale", "lang", "theme", "themeColor", "jsonld"];
 

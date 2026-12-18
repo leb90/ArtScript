@@ -167,6 +167,46 @@ test("a range input binds a Number, as type=number does; title= is the tooltip o
   }
 });
 
+test("lang=, dir= and translate= on any element, fixed or from the state", async () => {
+  assert.deepEqual(types('page P {\n  text "a" translate=si\n}').length > 0, true, "only yes and no");
+  const src = `page Home {
+  state own = "no"
+  state code = "es"
+  row lang=code dir=rtl {
+    text "Español" lang="es" id="word"
+    text "Ana" translate=no id="name"
+    text "Beto" translate=own id="other"
+  }
+  button "Change" -> {
+    own = "yes"
+    code = "ar"
+  }
+  icon "check" lang="fr"
+}
+`;
+  const r = compile([{ file: "app.art", src }]);
+  assert.deepEqual(r.diagnostics, []);
+  const dir = mkdtempSync(join(tmpdir(), "art-lang-"));
+  writeFileSync(join(dir, "app.js"), r.js!);
+  copyFileSync(new URL("../runtime/runtime.js", import.meta.url), join(dir, "runtime.js"));
+  GlobalRegistrator.register({ url: "http://localhost/home" });
+  try {
+    document.body.innerHTML = '<div id="app"></div>';
+    const app = await import(pathToFileURL(join(dir, "app.js")).href);
+    app.start(document.getElementById("app"));
+    await new Promise((r) => setTimeout(r, 10));
+    const at = (id: string, name: string) => document.getElementById(id)!.getAttribute(name);
+    const row = document.getElementById("word")!.parentElement!;
+    assert.deepEqual([row.getAttribute("lang"), row.getAttribute("dir"), at("word", "lang"), at("name", "translate"), at("other", "translate")], ["es", "rtl", "es", "no", "no"]);
+    document.querySelector("button")!.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual([row.getAttribute("lang"), at("other", "translate")], ["ar", "yes"]);
+    assert.equal(document.querySelector(".a-icon")!.getAttribute("lang"), "fr");
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
 test("notify: a toast that goes away, and the name can be the app's own", async () => {
   assert.deepEqual(types('page P {\n  button "x" -> notify("Saved", "success")\n}'), []);
   assert.deepEqual(types('page P {\n  fn notify(m) {\n    console.log(m)\n  }\n\n  button "x" -> notify("own")\n}'), []);

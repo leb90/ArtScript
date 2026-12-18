@@ -917,7 +917,7 @@ class ComponentGen {
       if (!p.value && /^(aria|data)-/.test(p.name)) this.emit(`${v}.setAttribute(${JSON.stringify(p.name)}, "true");`);
       if (!p.value) continue;
       if (p.name === "class") this.attr(v, "className", p.value, scope, (s) => `${JSON.stringify("a-icon" + flags + " ")} + ${s}`);
-      else if (p.name === "id" || p.name === "title" || p.name === "style" || p.name === "role" || /^(aria|data)-/.test(p.name)) this.attr(v, p.name, p.value, scope);
+      else if (p.name === "id" || p.name === "title" || p.name === "style" || p.name === "role" || p.name === "lang" || p.name === "dir" || p.name === "translate" || /^(aria|data)-/.test(p.name)) this.attr(v, p.name, p.value, scope);
     }
   }
 

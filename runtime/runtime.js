@@ -327,7 +327,7 @@ export function $attr(n, name, fn) {
       }
     }
     else if (name.startsWith("aria-")) v == null ? n.removeAttribute(name) : n.setAttribute(name, String(v));
-    else if (name in n && name !== "role") n[name] = v ?? "";
+    else if (name in n && name !== "role" && name !== "translate") n[name] = v ?? "";
     else if (v == null || v === false) n.removeAttribute(name);
     else n.setAttribute(name, v === true ? "" : v);
   });
