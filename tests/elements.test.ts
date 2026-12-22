@@ -229,6 +229,49 @@ test("notify: a toast that goes away, and the name can be the app's own", async 
   }
 });
 
+test("notify: with a window open, the toast is inside it and above it; closed, back in the page", async () => {
+  const src = `page P {
+  state open = false
+  button "abrir" -> open = true
+  modal open {
+    button "guardar" -> notify("Pide más", "danger")
+    button "cerrar" -> open = false
+  }
+}
+`;
+  const r = compile([{ file: "app.art", src }]);
+  assert.deepEqual(r.diagnostics, []);
+  const dir = mkdtempSync(join(tmpdir(), "art-notify-modal-"));
+  writeFileSync(join(dir, "app.js"), r.js!);
+  copyFileSync(new URL("../runtime/runtime.js", import.meta.url), join(dir, "runtime.js"));
+  GlobalRegistrator.register({ url: "http://localhost/" });
+  try {
+    document.body.innerHTML = '<div id="app"></div>';
+    const app = await import(pathToFileURL(join(dir, "app.js")).href);
+    app.start(document.getElementById("app"));
+    await new Promise((r) => setTimeout(r, 10));
+    const button = (t: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === t)!;
+    const dialog = document.querySelector("dialog")!;
+    button("abrir").click();
+    assert.equal(dialog.open, true);
+    button("guardar").click();
+    const box = document.querySelector(".a-toasts")!;
+    assert.equal(box.querySelector(".a-toast.a-danger")!.textContent, "Pide más");
+    assert.equal(box.parentNode, dialog, "inside the open window: a modal makes the rest of the page inert");
+    if (typeof (box as HTMLElement).showPopover === "function") {
+      assert.equal(box.getAttribute("popover"), "manual");
+      assert.equal(box.matches(":popover-open"), true, "shown after the window: above it in the top layer");
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    button("cerrar").click();
+    assert.equal(dialog.open, false);
+    assert.equal(box.parentNode, document.body, "back in the page when the window closes");
+    assert.equal(box.childElementCount, 0, "the click took the stale toast away");
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
 test("icon: a known name, only used icons in the app, accessible", async () => {
   assert.deepEqual(types('page P {\n  icon "check" size=16 success\n  icon "trash" label="Delete"\n}'), []);
   const [d] = check(parse('page P {\n  icon "chek"\n}', "t"));

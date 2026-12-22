@@ -2,6 +2,10 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.10 (2026-12-22)
+
+- **A toast shows above an open window.** `notify` from inside a `modal` (the answer to "Save", an error) was drawn under the window: a modal dialog is in the browser's top layer, over the rest of the page, and what is outside it is hidden from screen readers. The toasts now go inside the newest open window and are shown as a popover after it, so they are seen above it and read. When the window closes they go back to the page. Without popovers (older browsers) they are at least inside the window.
+
 ## 0.3.9 (2026-12-18)
 
 What a game with accounts, payments and two languages still needed from the framework, and two security fixes in accounts.

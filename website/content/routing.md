@@ -55,7 +55,7 @@ fn saved(id) {
 }
 ```
 
-A link or `navigate` to a section of the current page (`to="#plans"`, or `"/#plans"` from the home page) scrolls to the element with `id="plans"` and moves the focus there; the page stays mounted, its state included. `href="https://..."` links to other sites. `notify(message, kind)` shows a short message (`info`, `success`, `danger`).
+A link or `navigate` to a section of the current page (`to="#plans"`, or `"/#plans"` from the home page) scrolls to the element with `id="plans"` and moves the focus there; the page stays mounted, its state included. `href="https://..."` links to other sites. `notify(message, kind)` shows a short message (`info`, `success`, `danger`). With a `modal` open, it shows above the window.
 
 ## Layouts
 
