@@ -451,14 +451,15 @@ export function $bind(n, get, set, mode) {
       };
       n.isConnected ? apply() : queueMicrotask(apply); // showModal needs the dialog in the page
     });
-    n.addEventListener("close", () => {
+    const gone = () => {
       const i = modals.indexOf(n);
-      if (i >= 0) {
-        modals.splice(i, 1);
-        liftToasts();
-      }
-      batch(() => set(false));
-    });
+      if (i < 0) return;
+      modals.splice(i, 1);
+      liftToasts();
+    };
+    n.addEventListener("close", () => { gone(); batch(() => set(false)); });
+    // A window taken out of the page while open (its `if` turned false) isn't told to close: its toasts stay.
+    onDispose(gone);
     n.addEventListener("click", (e) => { // click on the backdrop closes
       const r = n.getBoundingClientRect();
       if (e.target === n && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) n.close?.();

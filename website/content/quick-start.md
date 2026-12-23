@@ -1,6 +1,6 @@
 # Quick start
 
-You need **Node 24** or newer.
+You need **Node 24** or newer, on Linux, macOS or Windows (PowerShell, cmd, Git Bash or MSYS2).
 
 ## Create an app
 

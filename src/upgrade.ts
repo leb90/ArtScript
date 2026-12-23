@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { eolOf, lf } from "./portable.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const START = "<!-- artscript:start";
@@ -47,7 +48,9 @@ const block = (text: string): string | null => {
 // A project made by `art init` (it has the spec copies).
 export const isArtProject = (dir: string) => existsSync(join(dir, "ARTSCRIPT.md")) || existsSync(join(dir, "ARTSCRIPT-CORE.md"));
 
+// A copy that only differs in its line endings (Git for Windows writes CRLF) is up to date.
 function fresh(path: string, have: string, want: string): boolean {
+  have = lf(have), want = lf(want);
   if (path !== "AGENTS.md") return have === want;
   const b = block(have);
   return b === null ? have === want : b === block(want);
@@ -76,18 +79,18 @@ export function upgradeInstructions(dir: string): { updated: string[]; added: st
     if (fresh(p, have, want)) continue;
     const b = p === "AGENTS.md" ? block(have) : null;
     if (b !== null) {
-      writeFileSync(file, have.replace(b, block(want)!));
+      writeFileSync(file, have.replace(b, () => eolOf(block(want)!, have)));
       notes[p] = "the ArtScript block; your instructions outside it stay";
     } else {
       // AGENTS.md from before the markers: the old one is kept next to it, the project's additions in it.
-      if (p === "AGENTS.md" && !PREVIOUS_AGENTS.has(sha256(have))) {
+      if (p === "AGENTS.md" && !PREVIOUS_AGENTS.has(sha256(lf(have)))) {
         let aside = `${file}.old`;
         for (let i = 2; existsSync(aside); i++) aside = `${file}.old${i}`;
         renameSync(file, aside);
         setAside.push(relative(dir, aside));
         notes[p] = `the previous one is ${relative(dir, aside)}`;
       } else if (p === "AGENTS.md") notes[p] = "it was an older ArtScript template, unchanged";
-      writeFileSync(file, want);
+      writeFileSync(file, eolOf(want, have));
     }
     updated.push(p);
   }

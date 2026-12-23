@@ -31,7 +31,7 @@ function build(extra = "") {
   mkdirSync(join(dir, "src"));
   writeFileSync(join(dir, "src", "app.art"), readFileSync("tests/fixtures/ssr/app.art", "utf8") + extra);
   writeFileSync(join(dir, "package.json"), '{ "type": "module" }\n');
-  symlinkSync(resolve("node_modules"), join(dir, "node_modules"));
+  symlinkSync(resolve("node_modules"), join(dir, "node_modules"), "junction"); // on Windows a symlink needs an administrator; a junction doesn't
   const log = execFileSync(process.execPath, [resolve("src/cli.ts"), "build", "--vercel"], { cwd: dir, encoding: "utf8", stdio: "pipe" });
   return { dir, out: join(dir, ".vercel", "output"), log };
 }

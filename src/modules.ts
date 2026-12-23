@@ -2,6 +2,8 @@
 // checker can verify imported names. Uses esbuild's bundler to follow re-exports.
 // Node built-ins are loaded lazily so the compiler also bundles for the browser (the playground),
 // where `use` imports simply aren't verified.
+import { toSlashes } from "./portable.ts";
+
 const builtin = <T>(name: string): T | null => (globalThis as any).process?.getBuiltinModule?.(name) ?? null;
 const path = builtin<typeof import("node:path")>("node:path");
 const isAbsolute = (p: string) => (path ? path.isAbsolute(p) : p.startsWith("/"));
@@ -33,9 +35,10 @@ export function readText(file: string): string {
 }
 
 // The specifier to emit in generated code: local modules become absolute paths (the generated
-// code doesn't live next to the source file), packages stay as they are.
+// code doesn't live next to the source file), packages stay as they are. With `/` on Windows too;
+// Node itself doesn't import `C:/...` (esbuild does): see resolveLikeBundler in server-modules.ts.
 export function specifier(source: string, fromFile: string): string {
-  return isLocal(source) ? resolve(dirname(resolve(fromFile)), source) : source;
+  return isLocal(source) ? toSlashes(resolve(dirname(resolve(fromFile)), source)) : source;
 }
 
 // The package name of a bare specifier ("@scope/pkg/sub" → "@scope/pkg").

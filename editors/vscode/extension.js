@@ -15,7 +15,9 @@ function command(folder) {
 function activate(context) {
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const [cmd, ...args] = command(folder);
-  const proc = spawn(cmd, [...args, "lsp"], { cwd: folder, shell: process.platform === "win32" });
+  // On Windows `art` is a .cmd file, which only a shell runs, and the project's path may have spaces.
+  const quoted = (s) => (/[\s&()^;,]/.test(s) ? `"${s}"` : s);
+  const proc = process.platform === "win32" ? spawn([cmd, ...args, "lsp"].map(quoted).join(" "), { cwd: folder, shell: true }) : spawn(cmd, [...args, "lsp"], { cwd: folder });
   const diagnostics = vscode.languages.createDiagnosticCollection("artscript");
   const pending = new Map();
   let id = 0, buf = Buffer.alloc(0);
@@ -94,7 +96,7 @@ function activate(context) {
         return edit;
       },
     }),
-    { dispose: () => proc.kill() },
+    { dispose: () => { proc.stdin.end(); proc.kill(); } }, // the server ends with its input (on Windows kill() only ends the shell)
   );
 }
 

@@ -2,6 +2,20 @@
 
 ArtScript follows [semantic versioning](https://semver.org) from 1.0. Before 1.0, a minor version (0.x) may change the syntax; every change of that kind is listed here with what to write instead.
 
+## 0.3.11 (2026-12-23)
+
+**ArtScript works on Windows**, from PowerShell, cmd, Git Bash and MSYS2. In 0.3.10 `art build` answered `build ok` without writing `app.js`, `art dev` served a blank page and `art test` didn't start. On Linux and macOS a project builds to the same files as before.
+
+- **Security: the production server's own files can't be asked for by another name.** Where a file's name has no upper or lower case (Windows, and macOS as it comes), `/SERVER.JS` returned the server's code and `/DATA/art.db` the database; on Windows also `/server.js::$DATA`. If you serve an app with `node dist/server.js` on one of those, build it again with this version. Vercel, Docker and Linux servers weren't affected.
+- **A file saved with CRLF line endings is the same program**: a text of several lines had a `\r` in each. `art fmt --write`, `art patch` and the editor keep each file's line endings, and `art check` no longer calls the instructions of a project checked out with CRLF outdated.
+- **A toast stays when its window goes.** Since 0.3.10 a `notify` from inside a `modal` that is then taken out of the page (its `if` turned false, as after "Save") disappeared with it, on every system.
+- `use "./x.ts"` in a server fn, the files of `public/` in `art dev` and code split with `import()` work on Windows.
+- The `.css` files are joined in the same order on every system. On Windows a project with folders could end up with another rule winning.
+- Messages, `art context` and the names of built files are written with `/` everywhere.
+- `art build --base /shop` from Git Bash or MSYS2: the shell turned the path into `C:/msys64/shop` before `art` saw it. It's undone, also for `--reset` and `--grep` in `art test`.
+- The language server finds an open file whatever way the editor writes its address. In VS Code on Windows, go to definition, rename and the errors in other files read the copy on disk instead of what was on the screen.
+- `npm create artscript "my app"` with a space in the name created a project called `my` on Windows (create-artscript 0.2.2), and the VS Code extension didn't start in a folder with spaces (0.2.8).
+
 ## 0.3.10 (2026-12-22)
 
 - **A toast shows above an open window.** `notify` from inside a `modal` (the answer to "Save", an error) was drawn under the window: a modal dialog is in the browser's top layer, over the rest of the page, and what is outside it is hidden from screen readers. The toasts now go inside the newest open window and are shown as a popover after it, so they are seen above it and read. When the window closes they go back to the page. Without popovers (older browsers) they are at least inside the window.

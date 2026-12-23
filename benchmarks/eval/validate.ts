@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compile } from "../../src/compile.ts";
 import { formatAI } from "../../src/errors.ts";
@@ -71,11 +71,11 @@ function tsc(files: Files, include: string[], jsx: "react" | "solid" = "react"):
       },
       include: tsx,
     }));
-    execFileSync(join(REPO, "node_modules", ".bin", "tsc"), ["-p", dir], { cwd: dir, stdio: "pipe" });
+    execFileSync(process.execPath, [join(REPO, "node_modules", "typescript", "bin", "tsc"), "-p", dir], { cwd: dir, stdio: "pipe" });
     return [];
   } catch (e: any) {
     const out = String(e.stdout ?? "") + String(e.stderr ?? "");
-    const lines = out.split("\n").filter((l) => /error TS\d+/.test(l)).map((l) => l.replace(dir + "/", ""));
+    const lines = out.split("\n").filter((l) => /error TS\d+/.test(l)).map((l) => l.replace(dir + sep, ""));
     return lines.length ? lines : [out.trim() || String(e)];
   } finally {
     rmSync(dir, { recursive: true, force: true });

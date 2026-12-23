@@ -1,5 +1,6 @@
 import type { Loc } from "./ast.ts";
 import { CompileError, diag } from "./errors.ts";
+import { lf } from "./portable.ts";
 
 export type TplPart = { src: string; line: number; col: number };
 
@@ -69,6 +70,9 @@ const doubleQuoted = (raw: string) => raw.replace(/\\[\s\S]|"/g, (m) => (m === '
 export type Comment = { line: number; text: string };
 
 export function lex(src: string, file: string, startLine = 1, startCol = 1, comments?: Comment[]): Token[] {
+  // A file saved with Windows line endings is the same program: a text of several lines, a `style`
+  // block or a comment has `\n`, as JavaScript reads a template. No line or column changes.
+  src = lf(src);
   const out: Token[] = [];
   let i = 0;
   let line = startLine;

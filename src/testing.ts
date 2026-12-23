@@ -6,7 +6,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import type { Expr, Program, Stmt, TestDecl } from "./ast.ts";
 import { compile, type Source } from "./compile.ts";
@@ -271,7 +271,7 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
   }
   const esbuild = await import("esbuild");
   const dir = mkdtempSync(join(tmpdir(), "art-test-"));
-  const runtime = new URL("../runtime/runtime.js", import.meta.url).pathname;
+  const runtime = fileURLToPath(new URL("../runtime/runtime.js", import.meta.url));
   const stdin = { contents: r.js.replace('"./runtime.js"', JSON.stringify(runtime)) + "\nstart();\n", resolveDir: process.cwd(), loader: "js" as const };
   const common = { stdin, bundle: true, platform: "browser" as const, write: false, logLevel: "silent" as const };
   // A script, strict as a module is; an app that needs a module (top-level await) is imported as one.
@@ -296,6 +296,8 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
     try { fns = await import(pathToFileURL(file).href); } finally { rmSync(file, { force: true }); }
   }
   const results: TestResult[] = [];
+  // Each test's api, closed at the end: Windows doesn't delete a database that is open.
+  const apis: { close(): Promise<void> }[] = [];
   // What the page throws without catching it (a failed request in an event handler) fails the test
   // it happens in; once that test is over, its page's late errors are ignored, not a crash.
   let thrown: string[] | null = null;
@@ -309,10 +311,12 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
     for (const t of tests) results.push(await runOne(t));
   } finally {
     await new Promise((r) => setImmediate(r)); // the last page's aborted requests settle here
+    for (const api of apis) await api.close();
     process.off("unhandledRejection", onError);
     process.off("uncaughtException", onError);
     console.error = error;
-    rmSync(dir, { recursive: true, force: true });
+    // On Windows another program (an antivirus) may still be reading a file; it's a temporary folder.
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* the system deletes it */ }
   }
   return grep === undefined ? results : skipped(results);
 
@@ -344,6 +348,7 @@ export async function runTests(sources: Source[], options: TestOptions = {}): Pr
       server = createServer(async (req, res) => { if (!(await api(req, res))) sendPublic(req, res, options.public); });
       server.on("upgrade", (req, socket, head) => { if (!api.upgrade?.(req, socket, head)) socket.destroy(); });
       stopApi = () => api.stop?.();
+      apis.push(api);
     } else if (options.public && statSync(options.public, { throwIfNoEntry: false })) server = createServer((req, res) => sendPublic(req, res, options.public));
     if (server) {
       const own = server;

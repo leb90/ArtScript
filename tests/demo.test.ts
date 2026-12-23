@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { compile } from "../src/compile.ts";
 // @ts-ignore: runtime is plain JS
 import { createApi } from "../runtime/server.js";
@@ -80,7 +81,7 @@ async function clients(src = SRC) {
   const { fns: code, ...schema } = r.server!;
   const dir = mkdtempSync(join(tmpdir(), "art-demo-"));
   writeFileSync(join(dir, "fns.mjs"), code);
-  const { fns } = await import(join(dir, "fns.mjs"));
+  const { fns } = await import(pathToFileURL(join(dir, "fns.mjs")).href);
   const api = await createApi(r.server!, join(dir, "data"), fns);
   const server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
   await new Promise<void>((ok) => server.listen(0, ok));
@@ -235,7 +236,7 @@ test("demo backend: a job that came due while the page was closed runs before th
   const { fns: code, ...schema } = r.server!;
   const dir = mkdtempSync(join(tmpdir(), "art-demo-jobs-"));
   writeFileSync(join(dir, "fns.mjs"), code);
-  const { fns } = await import(join(dir, "fns.mjs"));
+  const { fns } = await import(pathToFileURL(join(dir, "fns.mjs")).href);
   const g = globalThis as any;
   const saved = { fetch: g.fetch, localStorage: g.localStorage, location: g.location, document: g.document, setInterval: g.setInterval };
   // @ts-ignore: runtime is plain JS

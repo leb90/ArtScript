@@ -11,6 +11,7 @@ import { printDecl, printProgram } from "./printer.ts";
 import { parseProject, type Source } from "./compile.ts";
 import { ELEMENTS } from "./elements.ts";
 import type { Diagnostic } from "./errors.ts";
+import { WINDOWS, eolOf } from "./portable.ts";
 import { parse } from "./parser.ts";
 
 const KEYWORDS = ["model", "api", "auth", "use", "server fn", "server job", "server hook", "component", "page", "layout", "state", "computed", "data", "fn", "ref", "mount", "effect", "cleanup", "if", "else", "for", "slot", "meta", "live"];
@@ -34,8 +35,17 @@ function projectDir(file: string): string {
   }
 }
 
+// The same file has several addresses (VS Code writes file:///c%3A/app/x.art, Node file:///C:/app/x.art):
+// an open buffer is kept by its path, which on Windows doesn't tell upper from lower case.
+const pathKey = (file: string) => (WINDOWS ? resolve(file).toLowerCase() : file);
+function docKey(uri: string): string {
+  try { return pathKey(fileURLToPath(uri)); } catch { return uri; } // a buffer that isn't a file yet
+}
+const linesOf = (text: string) => text.split(/\r?\n/);
+
 export class LanguageServer {
-  docs = new Map<string, string>(); // uri → text
+  docs = new Map<string, string>(); // the open buffers, by docKey
+  uris = new Map<string, string>(); // docKey → its address, as the client writes it
   send: (msg: object) => void;
   constructor(send: (msg: object) => void) { this.send = send; }
 
@@ -44,15 +54,19 @@ export class LanguageServer {
     const dir = projectDir(file);
     const files = new Set(statSync(dir).isDirectory() ? findArt(dir) : []);
     files.add(file);
-    return [...files].map((f) => ({ file: f, src: this.docs.get(pathToFileURL(f).href) ?? readFileSync(f, "utf8") }));
+    return [...files].map((f) => ({ file: f, src: this.docs.get(pathKey(f)) ?? readFileSync(f, "utf8") }));
   }
+
+  text(uri: string): string { return this.docs.get(docKey(uri)) ?? ""; }
+  uriOf(file: string): string { return this.uris.get(pathKey(file)) ?? pathToFileURL(file).href; }
+  open(uri: string, text: string) { this.docs.set(docKey(uri), text); this.uris.set(docKey(uri), uri); }
 
   diagnose(uri: string) {
     const file = fileURLToPath(uri);
     const { program, diagnostics } = parseProject(this.sources(file));
     const a = diagnostics.length ? null : analyze(program);
     const all: Diagnostic[] = a ? [...a.diagnostics, ...a.warnings] : diagnostics;
-    const lines = (this.docs.get(uri) ?? "").split("\n");
+    const lines = linesOf(this.text(uri));
     const items = all.filter((d) => resolve(d.loc.file) === resolve(file)).map((d) => {
       const line = Math.max(0, d.loc.line - 1), col = Math.max(0, d.loc.col - 1);
       const len = d.expr && lines[line]?.slice(col).startsWith(d.expr) ? d.expr.length : Math.max(1, (lines[line]?.length ?? col + 1) - col);
@@ -63,17 +77,17 @@ export class LanguageServer {
   }
 
   format(uri: string): object[] | null {
-    const text = this.docs.get(uri) ?? "";
+    const text = this.text(uri);
     try {
-      const out = printProgram(parse(text, fileURLToPath(uri)));
-      const lines = text.split("\n");
+      const out = eolOf(printProgram(parse(text, fileURLToPath(uri))), text);
+      const lines = linesOf(text);
       return out === text ? [] : [{ range: { start: { line: 0, character: 0 }, end: { line: lines.length, character: 0 } }, newText: out }];
     } catch { return null; } // not formatted while it has syntax errors
   }
 
   complete(uri: string, line: number, character: number): object[] {
-    const text = this.docs.get(uri) ?? "";
-    const before = (text.split("\n")[line] ?? "").slice(0, character);
+    const text = this.text(uri);
+    const before = (linesOf(text)[line] ?? "").slice(0, character);
     // After an element's name: its props (`name=`) and flags.
     const el = /^\s*([a-z]\w*)\s+(?:.*\s)?\w*$/.exec(before);
     if (el && ELEMENTS[el[1]]) {
@@ -93,7 +107,7 @@ export class LanguageServer {
   // The identifier under the cursor and what it names: a declaration of the project, or a member or
   // prop of the component around it.
   resolve(uri: string, line: number, character: number): { name: string; decl?: Decl; loc: Loc; hover: string } | null {
-    const text = this.docs.get(uri) ?? "";
+    const text = this.text(uri);
     let toks;
     try { toks = lex(text, "x"); } catch { return null; }
     // Identifiers inside template parts (`${total}`) count too.
@@ -125,15 +139,14 @@ export class LanguageServer {
     const file = fileURLToPath(uri);
     const changes: Record<string, object[]> = {};
     const scan = (f: string, from = 1, to = Infinity) => {
-      const u = pathToFileURL(f).href;
-      const text = this.docs.get(u) ?? readFileSync(f, "utf8");
+      const text = this.docs.get(pathKey(f)) ?? readFileSync(f, "utf8");
       let toks;
       try { toks = lex(text, f); } catch { return; }
       const all = toks.flatMap((t) => (t.t === "tpl" ? (t.parts ?? []).flatMap((p) => { try { return lex(p.src, f, p.line, p.col); } catch { return []; } }) : [t]));
       const edits = all.filter((t, i) => t.t === "id" && t.v === r.name && t.loc.line >= from && t.loc.line < to
         && !(all[i - 1]?.v === "." || all[i - 1]?.v === "?.") && !(all[i + 1]?.v === ":" && ["{", ","].includes(all[i - 1]?.v ?? "")))
         .map((t) => ({ range: { start: { line: t.loc.line - 1, character: t.loc.col - 1 }, end: { line: t.loc.line - 1, character: t.loc.col - 1 + t.v.length } }, newText: newName }));
-      if (edits.length) changes[u] = edits;
+      if (edits.length) changes[this.uriOf(f)] = edits;
     };
     if (r.decl) for (const s of this.sources(file)) scan(s.file);
     else {
@@ -155,17 +168,17 @@ export class LanguageServer {
           capabilities: { textDocumentSync: 1, documentFormattingProvider: true, completionProvider: { triggerCharacters: [" "] }, definitionProvider: true, hoverProvider: true, renameProvider: true },
           serverInfo: { name: "artscript" },
         });
-      case "textDocument/didOpen": this.docs.set(p.textDocument.uri, p.textDocument.text); this.diagnose(p.textDocument.uri); return null;
-      case "textDocument/didChange": this.docs.set(p.textDocument.uri, p.contentChanges.at(-1).text); this.diagnose(p.textDocument.uri); return null;
+      case "textDocument/didOpen": this.open(p.textDocument.uri, p.textDocument.text); this.diagnose(p.textDocument.uri); return null;
+      case "textDocument/didChange": this.open(p.textDocument.uri, p.contentChanges.at(-1).text); this.diagnose(p.textDocument.uri); return null;
       case "textDocument/didSave": this.diagnose(p.textDocument.uri); return null;
-      case "textDocument/didClose": this.docs.delete(p.textDocument.uri); return null;
+      case "textDocument/didClose": this.docs.delete(docKey(p.textDocument.uri)); this.uris.delete(docKey(p.textDocument.uri)); return null;
       case "textDocument/formatting": return reply(this.format(p.textDocument.uri));
       case "textDocument/completion": return reply(this.complete(p.textDocument.uri, p.position.line, p.position.character));
       case "textDocument/definition": {
         const r = this.resolve(p.textDocument.uri, p.position.line, p.position.character);
         if (!r) return reply(null);
         const pos = { line: r.loc.line - 1, character: r.loc.col - 1 };
-        return reply({ uri: pathToFileURL(resolve(r.loc.file)).href, range: { start: pos, end: pos } });
+        return reply({ uri: this.uriOf(resolve(r.loc.file)), range: { start: pos, end: pos } });
       }
       case "textDocument/hover": {
         const r = this.resolve(p.textDocument.uri, p.position.line, p.position.character);

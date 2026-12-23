@@ -130,7 +130,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-type Running = { port: number; stop: () => void };
+type Running = { port: number; stop: () => unknown };
 
 async function startServer(stack: Stack, files: Files, dir: string): Promise<Running> {
   if (stack === "artscript") {
@@ -141,7 +141,7 @@ async function startServer(stack: Stack, files: Files, dir: string): Promise<Run
     const server: Server = createServer(async (req, res) => { if (!(await api(req, res))) res.writeHead(404).end(); });
     await new Promise<void>((r) => server.listen(0, r));
     // Open connections (a live data stream) would keep close() waiting.
-    return { port: (server.address() as AddressInfo).port, stop: () => { server.closeAllConnections(); server.close(); } };
+    return { port: (server.address() as AddressInfo).port, stop: async () => { server.closeAllConnections(); server.close(); await api.close(); } };
   }
   if (stack === "next") {
     const failed = await nextBuild(files);
@@ -390,9 +390,9 @@ export async function launch(stack: Stack, files: Files, fullstack: boolean): Pr
   const dir = mkdtempSync(join(WORK, `app-${stack}-`));
   let server: Running | null = null;
   const close = async () => {
-    server?.stop();
+    await server?.stop();
     if (GlobalRegistrator.isRegistered) await GlobalRegistrator.unregister();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); // a server that just ended may still hold it (Windows)
   };
   try {
     const { path, size } = await bundle(stack, files, dir);

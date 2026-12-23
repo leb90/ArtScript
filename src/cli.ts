@@ -21,6 +21,7 @@ import { CSS } from "../runtime/runtime.js";
 // @ts-ignore: runtime is plain JS
 import { TYPES } from "../runtime/mime.js";
 import { printProgram } from "./printer.ts";
+import { WINDOWS, eolOf, sitePath, sortPaths, toSlashes } from "./portable.ts";
 import { liftAtRules } from "./css.ts";
 import { staleInstructions, upgradeInstructions } from "./upgrade.ts";
 
@@ -28,6 +29,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNTIME = join(ROOT, "runtime", "runtime.js");
 const DEVTOOLS = join(ROOT, "runtime", "devtools.js");
 const DEMO = join(ROOT, "runtime", "demo.js");
+const OUT = resolve("/out"); // where esbuild says the bundle's files go (they're kept in memory); on Windows, C:\out
 const SERVER_RUNTIME = join(ROOT, "runtime", "server.js");
 const SSR_RUNTIME = join(ROOT, "runtime", "ssr.js");
 // dist/Dockerfile for apps with a server: Node only (server.js is self-contained), data on a volume.
@@ -96,6 +98,12 @@ for (let i = 1; i < argv.length; i++) {
   } else pos.push(a);
 }
 const flag = (name: string) => flags.get(name);
+// A flag that is a path of the site (--base /shop), as it was typed (see sitePath).
+const pathFlag = (name: string): string | undefined => {
+  const v = flag(name);
+  if (typeof v !== "string") return undefined;
+  return sitePath(v) ?? die(`${name}: this terminal turned the path into ${v}. ${name === "--base" ? "Write it without the first slash: --base shop" : "Run it with MSYS_NO_PATHCONV=1 (Git Bash) or MSYS2_ARG_CONV_EXCL='*' (MSYS2)"}`);
+};
 
 // ---------- utilities ----------
 function findFiles(dir: string, ext: string): string[] {
@@ -106,7 +114,7 @@ function findFiles(dir: string, ext: string): string[] {
     if (e.isDirectory()) out.push(...findFiles(p, ext));
     else if (extname(e.name) === ext) out.push(p);
   }
-  return out.sort();
+  return sortPaths(out);
 }
 
 // The .css files of an app: every one in the folder of its .art files (`src/` and below) and the
@@ -118,7 +126,7 @@ function projectCss(target: string): string[] {
   const sources = dir === resolve(root) && isDir(join(root, "src")) ? resolve(root, "src") : dir;
   if (sources !== resolve(root)) {
     const top = readdirSync(root, { withFileTypes: true }).filter((e) => e.isFile() && extname(e.name) === ".css").map((e) => join(root, e.name));
-    return [...top.sort(), ...findFiles(sources, ".css")];
+    return [...sortPaths(top), ...findFiles(sources, ".css")];
   }
   const skip = new Set(["public", "ios", "android"]);
   return findFiles(root, ".css").filter((f) => !skip.has(relative(root, f).split(/[\\/]/)[0]));
@@ -132,7 +140,7 @@ function findArt(dir: string): string[] {
     if (e.isDirectory()) out.push(...findArt(p));
     else if (extname(e.name) === ".art") out.push(p);
   }
-  return out.sort();
+  return sortPaths(out);
 }
 
 // Project convention: code lives in ./src; if missing, in the current directory.
@@ -192,7 +200,7 @@ function sources(target: string): Source[] {
   if (!files.length) die(`no .art files in ${target}`);
   return files.map((f) => {
     const rel = relative(process.cwd(), f);
-    return { file: rel && !rel.startsWith("..") ? rel : f, src: readFileSync(f, "utf8") };
+    return { file: toSlashes(rel && !rel.startsWith("..") ? rel : f), src: readFileSync(f, "utf8") };
   });
 }
 
@@ -254,7 +262,7 @@ async function buildFiles(target: string, minify: boolean, maps: "inline" | "lin
       stdin: { contents: demoEntry + r.js.replace('"./runtime.js"', JSON.stringify(RUNTIME)).replace('"./devtools.js"', JSON.stringify(DEVTOOLS)) + `\nif (!globalThis.__artSSR) start(undefined, ${JSON.stringify(base)}${slash ? ", true" : ""});\n` + (maps && r.map ? `//# sourceMappingURL=data:application/json;base64,${Buffer.from(r.map).toString("base64")}\n` : ""), resolveDir: resolve(projectRoot(target)), loader: "js", sourcefile: "app.art.js" },
       // `import()` in a `use` module becomes its own chunk, loaded only when it runs.
       bundle: true, format: "esm", platform: "browser", write: false, minify, logLevel: "silent", sourcemap: maps || false,
-      splitting: true, outdir: "/out", entryNames: "app", chunkNames: "chunks/[name]-[hash]", metafile: true,
+      splitting: true, outdir: OUT, entryNames: "app", chunkNames: "chunks/[name]-[hash]", metafile: true,
       define: { "process.env.NODE_ENV": minify ? '"production"' : '"development"' },
     });
     local(Object.keys(out.metafile.inputs));
@@ -266,7 +274,7 @@ async function buildFiles(target: string, minify: boolean, maps: "inline" | "lin
     const body = projectCss(target).map((f) => {
       const lifted = liftAtRules(readFileSync(f, "utf8"));
       heads.push(...lifted.heads);
-      return `/* ${relative(root, f)} */\n${lifted.rest}`;
+      return `/* ${toSlashes(relative(root, f))} */\n${lifted.rest}`;
     });
     const rest = [`@layer art{${CSS}}`, ...body].join("\n");
     // A favicon in public/ is linked from every page.
@@ -278,7 +286,7 @@ async function buildFiles(target: string, minify: boolean, maps: "inline" | "lin
     if (existsSync(headFile)) shellHead += readFileSync(headFile, "utf8").trim();
     shellLang = defaultLang(r.program);
     const files: Record<string, string> = { "index.html": htmlShell("ArtScript", shellHead, "", true, base, shellLang) };
-    for (const f of out.outputFiles) files[relative("/out", f.path)] = f.text;
+    for (const f of out.outputFiles) files[toSlashes(relative(OUT, f.path))] = f.text;
     // Minified in a production build (comments and spaces out; the cascade layer and order stay). The
     // lifted @charset/@import lines stay first and as written.
     const body2 = minify ? (await esbuild.transform(rest, { loader: "css", minify: true, logLevel: "silent" })).code.trim() : rest;
@@ -298,9 +306,11 @@ async function buildFiles(target: string, minify: boolean, maps: "inline" | "lin
 // to each editor found on the PATH, when someone is at the terminal; otherwise just mentioned.
 const EXTENSION = "LeandroBisceglie.artscript";
 async function offerExtension() {
-  const found = ["code", "cursor"].filter((bin) => spawnSync(process.platform === "win32" ? "where" : "which", [bin], { stdio: "ignore" }).status === 0);
+  const found = ["code", "cursor"].filter((bin) => spawnSync(WINDOWS ? "where" : "which", [bin], { stdio: "ignore" }).status === 0);
   const names: Record<string, string> = { code: "VS Code", cursor: "Cursor" };
-  const installed = (bin: string) => String(spawnSync(bin, ["--list-extensions"], { encoding: "utf8", shell: process.platform === "win32" }).stdout ?? "").toLowerCase().includes(EXTENSION.toLowerCase());
+  // On Windows the editors' commands are .cmd files, which only a shell runs (and it takes one line).
+  const run = (bin: string, args: string[]) => (WINDOWS ? spawnSync([bin, ...args].join(" "), { encoding: "utf8", shell: true }) : spawnSync(bin, args, { encoding: "utf8" }));
+  const installed = (bin: string) => String(run(bin, ["--list-extensions"]).stdout ?? "").toLowerCase().includes(EXTENSION.toLowerCase());
   const todo = found.filter((bin) => !installed(bin));
   if (!todo.length) return;
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -314,7 +324,7 @@ async function offerExtension() {
     try { answer = (await rl.question(`Install the ArtScript extension for ${todo.map((b) => names[b]).join(" and ")} (icons, highlighting, live errors)? [Y/n] `)).trim().toLowerCase(); } catch { return; } // Ctrl+C / Ctrl+D: no
     if (answer && answer !== "y" && answer !== "yes") return;
     for (const bin of todo) {
-      const r = spawnSync(bin, ["--install-extension", EXTENSION], { stdio: "ignore", shell: process.platform === "win32" });
+      const r = run(bin, ["--install-extension", EXTENSION]);
       console.log(r.status === 0 ? `  ${names[bin]}: installed` : `  ${names[bin]}: couldn't install; run \`${bin} --install-extension ${EXTENSION}\``);
     }
   } finally { rl.close(); }
@@ -324,7 +334,7 @@ async function offerExtension() {
 function instructionsWarning(dir: string): Diagnostic[] {
   const stale = staleInstructions(dir);
   if (!stale.length) return [];
-  return [diag("INSTRUCTIONS_OUTDATED", `the agent instructions in ${stale.join(", ")} are older than @artscript/core ${PKG.version}`, { file: relative(process.cwd(), join(dir, stale[0])) || stale[0], line: 1, col: 1 }, {
+  return [diag("INSTRUCTIONS_OUTDATED", `the agent instructions in ${stale.join(", ")} are older than @artscript/core ${PKG.version}`, { file: toSlashes(relative(process.cwd(), join(dir, stale[0])) || stale[0]), line: 1, col: 1 }, {
     severity: "warning", expected: `the instructions of @artscript/core ${PKG.version}`, actual: stale.join(", "), fixes: ["npx art upgrade"],
   })];
 }
@@ -348,7 +358,7 @@ function cspWarnings(target: string, program: ReturnType<typeof parseProject>["p
     const re = /@import\s+(?:url\()?\s*["']?(https?:\/\/[^/"')\s]+)/g;
     for (let m; (m = re.exec(css));) {
       const line = css.slice(0, m.index).split("\n").length;
-      out.push(diag("CSP_BLOCKS", `the server's Content-Security-Policy blocks this stylesheet from ${m[1]} (style-src 'self')`, { file: f, line, col: 1 }, { severity: "warning", expr: m[1], fixes: ["self-host the fonts: put the .woff2 files in public/fonts and an @font-face in your .css", `or set ART_CSP with style-src 'self' ${m[1]}`] }));
+      out.push(diag("CSP_BLOCKS", `the server's Content-Security-Policy blocks this stylesheet from ${m[1]} (style-src 'self')`, { file: toSlashes(f), line, col: 1 }, { severity: "warning", expr: m[1], fixes: ["self-host the fonts: put the .woff2 files in public/fonts and an @font-face in your .css", `or set ART_CSP with style-src 'self' ${m[1]}`] }));
     }
   }
   return out;
@@ -402,7 +412,7 @@ switch (cmd) {
     const pkgPath = join(name, "package.json");
     const pkg = readFileSync(pkgPath, "utf8")
       .replace("__NAME__", basename(resolve(name)).toLowerCase().replace(/[^a-z0-9-]/g, "-"))
-      .replace("__ARTSCRIPT__", local ? `file:${ROOT}` : `^${PKG.version}`);
+      .replace("__ARTSCRIPT__", local ? `file:${toSlashes(ROOT)}` : `^${PKG.version}`);
     writeFileSync(pkgPath, pkg);
     console.log(`project created in ${name}/\n\n  cd ${name}\n  npm install\n  npm run dev\n`);
     await offerExtension();
@@ -414,8 +424,8 @@ switch (cmd) {
     const outDir = (flag("--out") as string) ?? join(projectRoot(target), "dist");
     // --base /sub: the app is served under that path (GitHub Pages project sites, a proxy prefix).
     // Without it, the path of --site is the base (`--site https://me.github.io/shop` → /shop/).
-    const sitePath = (() => { try { return new URL(String(flag("--site") ?? "")).pathname; } catch { return ""; } })();
-    const base = `/${((flag("--base") as string | undefined) ?? sitePath).replace(/^\/+|\/+$/g, "")}/`.replace("//", "/");
+    const siteBase = (() => { try { return new URL(String(flag("--site") ?? "")).pathname; } catch { return ""; } })();
+    const base = `/${(pathFlag("--base") ?? siteBase).replace(/^\/+|\/+$/g, "")}/`.replace("//", "/");
     const demo = flags.has("--demo");
     const vercel = flags.has("--vercel");
     if (vercel && demo) { console.error("--vercel and --demo don't go together: --demo runs the backend in the browser"); process.exit(1); }
@@ -464,7 +474,7 @@ switch (cmd) {
         mkdirSync(dirname(file), { recursive: true });
         const html = await render(path);
         writeFileSync(file, html);
-        r.files[relative(outDir, file)] = html; // the size table shows the pages as they are served
+        r.files[toSlashes(relative(outDir, file))] = html; // the size table shows the pages as they are served
       }
       // 404.html, which static hosts serve for unknown paths: the `"*"` page when there is one
       // (the app then takes over and shows the right page for routes with params).
@@ -486,7 +496,7 @@ switch (cmd) {
       if (!existsSync(join(outDir, "404.html"))) writeFileSync(join(outDir, "404.html"), r.files["index.html"]);
       console.log("demo: the api, accounts and server fns run in the visitor's browser (their data stays there); publish this folder on any static host");
     }
-    console.log(`build ok → ${relative(process.cwd(), outDir) || outDir}\n${sizes(r.files)}`);
+    console.log(`build ok → ${toSlashes(relative(process.cwd(), outDir) || outDir)}\n${sizes(r.files)}`);
     if (vercel && !r.server) console.log("\nno api or server fns: publish dist/ as static files (Vercel: Output Directory dist)");
     if (r.server) {
       // One self-contained file: the server runtime and the npm packages server fns use are bundled
@@ -509,9 +519,9 @@ switch (cmd) {
       writeFileSync(join(outDir, ".dockerignore"), "data\n");
       if (vercel) {
         const where = vercelOutput(root, outDir, await bundle(vercelEntry(r.server).replace('"./server-runtime.js"', JSON.stringify(SERVER_RUNTIME))), r.server);
-        console.log(`\n  vercel: ${relative(process.cwd(), where) || where}  (vercel deploy --prebuilt, or a Vercel project whose build command is this one)\n          the data goes to Postgres: DATABASE_URL (a Neon database from the Vercel Marketplace sets it)`);
+        console.log(`\n  vercel: ${toSlashes(relative(process.cwd(), where) || where)}  (vercel deploy --prebuilt, or a Vercel project whose build command is this one)\n          the data goes to Postgres: DATABASE_URL (a Neon database from the Vercel Marketplace sets it)`);
       } else {
-        console.log(`\n  with api: node ${join(relative(process.cwd(), outDir) || outDir, "server.js")}  (data in ./data or ART_DATA_DIR; with DATABASE_URL, in Postgres)\n  docker:   docker build -t app ${relative(process.cwd(), outDir) || outDir} && docker run -p 3000:3000 -v app-data:/data app`);
+        console.log(`\n  with api: node ${toSlashes(join(relative(process.cwd(), outDir) || outDir, "server.js"))}  (data in ./data or ART_DATA_DIR; with DATABASE_URL, in Postgres)\n  docker:   docker build -t app ${toSlashes(relative(process.cwd(), outDir) || outDir)} && docker run -p 3000:3000 -v app-data:/data app`);
       }
     }
     break;
@@ -555,6 +565,7 @@ switch (cmd) {
       let out: string;
       try {
         out = printProgram(parse(s.src, s.file));
+        if (write) out = eolOf(out, s.src); // the file keeps its line endings
       } catch (e: any) {
         if (!e.diagnostic) throw e;
         report([e.diagnostic], false);
@@ -590,7 +601,7 @@ switch (cmd) {
       const to = join(dest, `${name}.art`);
       if (existsSync(to)) die(`${to} already exists`);
       cpSync(join(dir, `${name}.art`), to);
-      console.log(`added ${relative(process.cwd(), to)}`);
+      console.log(`added ${toSlashes(relative(process.cwd(), to))}`);
     }
     break;
   }
@@ -599,12 +610,13 @@ switch (cmd) {
     // Runs every `test "..." { }` of the project in a simulated browser (fresh database each).
     const target = pos[0] ?? defaultTarget();
     // --grep text: only the tests whose name has it. A name where the path goes says so.
-    const grep = flag("--grep");
-    if (grep === true) die("usage: art test [path] --grep <text>");
+    const typed = flag("--grep");
+    if (typed === true) die("usage: art test [path] --grep <text>");
+    const grep = typed && (sitePath(typed) ?? typed); // --grep /login
     if (pos[0] !== undefined && !existsSync(target)) die(`not found: ${target}. To run the tests whose name has "${target}": art test --grep ${JSON.stringify(target)}`);
     const { runTests } = await import("./testing.ts");
     // --api http://localhost:8787: against the app's own server; --reset /path: POSTed before each test.
-    const r = await runTests(sources(target), { api: flag("--api") as string | undefined, reset: flag("--reset") as string | undefined, grep, public: join(projectRoot(target), "public") });
+    const r = await runTests(sources(target), { api: flag("--api") as string | undefined, reset: pathFlag("--reset"), grep, public: join(projectRoot(target), "public") });
     if ("diagnostics" in r) { console.log(r.diagnostics.join("\n")); process.exit(1); }
     const ran = r.filter((t) => !t.skipped);
     if (grep !== undefined && !ran.length) die(`no test's name has ${JSON.stringify(grep)} (${r.length} test${r.length === 1 ? "" : "s"})`);
@@ -724,7 +736,7 @@ switch (cmd) {
             ({ fns, jobs } = await import(`${pathToFileURL(file).href}?art-dev=${++version}`));
           } catch (e) {
             // Node's message (with the code it points at) and the first frame outside Node itself.
-            const lines = String((e as Error)?.stack ?? e).replace(/\?art-dev=\d+/g, "").replace(/file:\/\//g, "").split("\n");
+            const lines = String((e as Error)?.stack ?? e).replace(/\?art-dev=\d+/g, "").replace(/file:\/\/(\/(?=[A-Za-z]:\/))?/g, "").split("\n");
             const frame = lines.find((l) => /^\s+at .*\//.test(l) && !/node:internal/.test(l));
             return failed([...lines.filter((l) => !/^\s+at /.test(l)), ...(frame ? [frame] : [])].join("\n").trim());
           } finally {
@@ -768,7 +780,7 @@ switch (cmd) {
       // Static files from ./public (images, icons...). Blocks paths outside that folder.
       const base = resolve(pub);
       const file = resolve(base, "." + url);
-      if (file.startsWith(base + "/") && existsSync(file) && !statSync(file).isDirectory()) {
+      if (file.startsWith(base + sep) && existsSync(file) && !statSync(file).isDirectory()) {
         res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
         return;
       }
@@ -794,7 +806,7 @@ switch (cmd) {
       if (e.code === "EADDRINUSE" && port < wanted + 20) server.listen(++port);
       else die(e.message);
     });
-    const data = process.env.DATABASE_URL ? `Postgres (DATABASE_URL${process.env.ART_PG_SCHEMA ? `, schema ${process.env.ART_PG_SCHEMA}` : ""})` : relative(process.cwd(), dataDir) || dataDir;
+    const data = process.env.DATABASE_URL ? `Postgres (DATABASE_URL${process.env.ART_PG_SCHEMA ? `, schema ${process.env.ART_PG_SCHEMA}` : ""})` : toSlashes(relative(process.cwd(), dataDir) || dataDir);
     server.on("listening", () => console.log(`\n  ArtScript dev → http://localhost:${port}\n  edit ${target}/ and it reloads · Ctrl+C to quit${apiSchema ? `\n  data: ${data}` : ""}\n`));
     server.listen(port);
 
@@ -806,7 +818,7 @@ switch (cmd) {
       timer = setTimeout(async () => {
         const ok = await rebuild();
         watchDeps();
-        if (ok) console.log(`rebuilt (${relative(process.cwd(), file) || file})`);
+        if (ok) console.log(`rebuilt (${toSlashes(relative(process.cwd(), file) || file)})`);
         const msg = ok ? "reload" : JSON.stringify(lastError);
         for (const c of clients) c.write(`data: ${msg}\n\n`);
       }, 50);

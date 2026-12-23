@@ -1,0 +1,2 @@
+# The same bytes on every system: Git for Windows would write CRLF, and they'd reach the npm package.
+* text=auto eol=lf

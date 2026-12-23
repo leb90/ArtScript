@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compile } from "../src/compile.ts";
+import { registerServerResolve } from "../src/server-modules.ts";
 
 class FNode {
   childNodes: FNode[] = [];
@@ -148,6 +149,7 @@ export async function mountApp(src: string, setup?: (rt: any) => void) {
   const dir = mkdtempSync(join(tmpdir(), "art-"));
   writeFileSync(join(dir, "app.js"), r.js);
   copyFileSync(new URL("../runtime/runtime.js", import.meta.url), join(dir, "runtime.js"));
+  await registerServerResolve(); // a local `use` module, as `art dev` and `art test` load it
   const app = await import(pathToFileURL(join(dir, "app.js")).href);
   const rt = await import(pathToFileURL(join(dir, "runtime.js")).href);
   setup?.(rt);

@@ -2,12 +2,13 @@
 // agents (Claude Code, Cursor, ...) call ArtScript's tools directly: check, context, patch and the
 // spec. No dependencies.
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { analyze } from "./checker.ts";
 import { parseProject, type Source } from "./compile.ts";
 import { declContexts, projectMap } from "./context.ts";
 import { diag, formatAI } from "./errors.ts";
+import { sortPaths, toSlashes } from "./portable.ts";
 import { staleInstructions } from "./upgrade.ts";
 import { applyPatch } from "./patch.ts";
 
@@ -23,7 +24,7 @@ function findArt(dir: string): string[] {
     if (e.isDirectory()) out.push(...findArt(p));
     else if (extname(e.name) === ".art") out.push(p);
   }
-  return out.sort();
+  return sortPaths(out);
 }
 
 export function mcpTools(root: string, specDir: string): Tool[] {
@@ -32,7 +33,7 @@ export function mcpTools(root: string, specDir: string): Tool[] {
     if (!existsSync(dir)) throw new Error(`not found: ${dir}`);
     const files = statSync(dir).isDirectory() ? findArt(dir) : [dir];
     if (!files.length) throw new Error(`no .art files in ${dir}`);
-    return files.map((f) => ({ file: relative(root, f) || f, src: readFileSync(f, "utf8") }));
+    return files.map((f) => ({ file: toSlashes(relative(root, f) || f), src: readFileSync(f, "utf8") }));
   };
   const dirProp = { dir: { type: "string", description: "Project directory or .art file, relative to the workspace (default: the workspace)" } };
   return [
@@ -51,7 +52,7 @@ export function mcpTools(root: string, specDir: string): Tool[] {
         const an = diagnostics.length ? null : analyze(program);
         const errs = an ? an.diagnostics : diagnostics;
         const dir = dirOf(a);
-        const stale = staleInstructions(dir.endsWith("/src") ? dirname(dir) : dir);
+        const stale = staleInstructions(basename(dir) === "src" ? dirname(dir) : dir);
         const warns = [...(an?.warnings ?? []), ...(stale.length ? [diag("INSTRUCTIONS_OUTDATED", `the agent instructions in ${stale.join(", ")} are older than the installed @artscript/core`, { file: stale[0], line: 1, col: 1 }, { severity: "warning", actual: stale.join(", "), fixes: ["npx art upgrade"] })] : [])];
         if (errs.length) return fail([...errs, ...warns].map(formatAI).join("\n"));
         return ok(warns.length ? [...warns.map(formatAI), "ok"].join("\n") : "ok");

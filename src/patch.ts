@@ -16,6 +16,7 @@ import { check } from "./checker.ts";
 import { parseProject, type Source } from "./compile.ts";
 import { CompileError, diag, suggest, type Diagnostic } from "./errors.ts";
 import { parse, parseComponentBody, parseFields, parseParams } from "./parser.ts";
+import { eolOf } from "./portable.ts";
 import { printProgram } from "./printer.ts";
 
 export type PatchResult = { files: Record<string, string>; changed: string[]; diagnostics: Diagnostic[] };
@@ -498,7 +499,7 @@ export function applyPatch(sources: Source[], patchText: string): PatchResult {
     // A file no operation touched stays exactly as it is, formatted or not.
     if (before !== null && ast(program, file) === ast(p, file)) { files[file] = before; continue; }
     const decls = p.decls.filter((d) => d.loc.file === file);
-    const out = decls.length ? printProgram({ kind: "Program", decls }) : "";
+    const out = eolOf(decls.length ? printProgram({ kind: "Program", decls }) : "", before ?? "");
     files[file] = out;
     if (out === before) continue;
     changed.push(file);

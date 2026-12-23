@@ -2,7 +2,7 @@
   "name": "artscript",
   "displayName": "ArtScript",
   "description": "ArtScript language support: file icons, highlighting, snippets, live errors with fixes, formatting, completion, go to definition, hover and rename (art lsp).",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "publisher": "LeandroBisceglie",
   "license": "MIT",
   "repository": {

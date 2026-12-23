@@ -6,7 +6,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { basename, extname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { renderRequest } from "./ssr.js";
@@ -1517,6 +1517,23 @@ async function localFetch(api, url, init = {}, extra = {}) {
 
 const PRIVATE = new Set(["server.js", "server-runtime.js", "index.mjs", ".vc-config.json", "package.json"]);
 
+// Which file a path opens, whatever name it was asked by.
+const fileId = (file) => {
+  try { const s = statSync(file, { bigint: true, throwIfNoEntry: false }); return s?.ino ? `${s.dev}:${s.ino}` : null; } catch { return null; }
+};
+// The files of the app's folder that are never served: the server's own and its data. The name isn't
+// enough: Windows and macOS open server.js as SERVER.JS too, and Windows as `server.js::$DATA`.
+function isPrivate(file, root, dataDir) {
+  if (PRIVATE.has(basename(file)) || file.startsWith(dataDir + sep)) return true;
+  if (process.platform === "win32" && relative(root, file).includes(":")) return true;
+  const id = fileId(file);
+  if (!id) return false;
+  for (const name of PRIVATE) if (id === fileId(join(root, name))) return true;
+  const data = fileId(dataDir);
+  for (let f = file; data && f.length > root.length; f = dirname(f)) if (fileId(f) === data) return true;
+  return false;
+}
+
 // Headers for pages and assets. ART_CSP=off disables the CSP, or replaces it with its value.
 // The page's one inline script (the saved theme, before the first paint) is allowed by its hash.
 // 'wasm-unsafe-eval' lets the page compile WebAssembly (a barcode or PDF library, say), still no eval.
@@ -1594,7 +1611,7 @@ export function createHandler(schema, fns, rootUrl, jobs = {}) {
       return;
     }
     let file = resolve(root, "." + path);
-    const blocked = (!file.startsWith(root + sep) && file !== root) || file.startsWith(dataDir + sep) || PRIVATE.has(basename(file));
+    const blocked = (!file.startsWith(root + sep) && file !== root) || isPrivate(file, root, dataDir);
     // Pages are rendered here with their data (ART_SSR=off: the browser does it).
     const isFile = !blocked && existsSync(file) && !statSync(file).isDirectory();
     if (ssr && !isFile && !extname(path) && (req.method === "GET" || req.method === "HEAD")) {

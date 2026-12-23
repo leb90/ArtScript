@@ -4,7 +4,11 @@
 // with ERR_MODULE_NOT_FOUND. This resolves a local module's import the way esbuild does: without
 // an extension it tries .ts, .mts, .js, .mjs and then the folder's index; `./x.js` finds x.ts, as
 // in TypeScript. Packages (node_modules) and imports that resolve already are left to Node.
+// On Windows Node reads `C:/app/rules.ts`, the absolute path of a `use` module, as a URL whose scheme
+// is `c:`: it's given to Node as a file: URL.
 import type { ResolveFnOutput, ResolveHookContext } from "node:module";
+import { pathToFileURL } from "node:url";
+import { WINDOWS } from "./portable.ts";
 
 type Next = (specifier: string, context?: Partial<ResolveHookContext>) => ResolveFnOutput;
 
@@ -16,6 +20,7 @@ const fromLocalFile = (parentURL: string | undefined) => !!parentURL && parentUR
 const isRelative = (spec: string) => /^(\.{1,2}\/|\/|file:)/.test(spec);
 
 export function resolveLikeBundler(spec: string, context: ResolveHookContext, next: Next): ResolveFnOutput {
+  if (WINDOWS && /^[A-Za-z]:[\\/]/.test(spec)) spec = pathToFileURL(spec).href;
   try {
     return next(spec, context);
   } catch (error) {

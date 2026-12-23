@@ -272,6 +272,49 @@ test("notify: with a window open, the toast is inside it and above it; closed, b
   }
 });
 
+test("notify: a toast outlives its window, also when the window is taken out of the page while open", async () => {
+  const src = `component Editor(done: Fn) {
+  state open = true
+  modal open {
+    button "guardar" -> save()
+  }
+  fn save() {
+    notify("Guardado", "success")
+    done()
+  }
+}
+
+page P {
+  state editing = false
+  button "editar" -> editing = true
+  if editing {
+    Editor(done=() => editing = false)
+  }
+}
+`;
+  const r = compile([{ file: "app.art", src }]);
+  assert.deepEqual(r.diagnostics, []);
+  const dir = mkdtempSync(join(tmpdir(), "art-notify-gone-"));
+  writeFileSync(join(dir, "app.js"), r.js!);
+  copyFileSync(new URL("../runtime/runtime.js", import.meta.url), join(dir, "runtime.js"));
+  GlobalRegistrator.register({ url: "http://localhost/" });
+  try {
+    document.body.innerHTML = '<div id="app"></div>';
+    const app = await import(pathToFileURL(join(dir, "app.js")).href);
+    app.start(document.getElementById("app"));
+    await new Promise((r) => setTimeout(r, 10));
+    const button = (t: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === t)!;
+    button("editar").click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(document.querySelector("dialog")!.open, true);
+    button("guardar").click();
+    assert.equal(document.querySelector("dialog"), null, "the window is gone");
+    assert.equal(document.querySelector("body > .a-toasts .a-toast.a-success")?.textContent, "Guardado");
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
 test("icon: a known name, only used icons in the app, accessible", async () => {
   assert.deepEqual(types('page P {\n  icon "check" size=16 success\n  icon "trash" label="Delete"\n}'), []);
   const [d] = check(parse('page P {\n  icon "chek"\n}', "t"));
