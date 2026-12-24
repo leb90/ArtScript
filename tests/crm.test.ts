@@ -41,6 +41,7 @@ test("crm example: sign up, companies, contacts in a modal, stages, cascade dele
     await p.click("all");
 
     await p.link("Companies");
+    await p.until(() => p.count("Delete") === 1, "Acme listed again");
     await p.click("Delete");
     await p.until(() => p.count("Delete") === 0, "Acme deleted");
     await p.link("Contacts");
